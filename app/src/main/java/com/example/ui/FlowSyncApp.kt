@@ -40,8 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppThemeMode
+import com.example.data.AudioEnhancementConfig
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
+import com.example.data.LoopMode
 import com.example.data.MediaTrackOption
 import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
@@ -116,9 +118,15 @@ fun FlowSyncApp(
     onResetSubtitleStyle: () -> Unit,
     onUpdatePictureTuning: ((PictureTuningConfig) -> PictureTuningConfig) -> Unit,
     onResetPictureTuning: () -> Unit,
+    onUpdateAudioEnhancement: ((AudioEnhancementConfig) -> AudioEnhancementConfig) -> Unit,
     onRunHardwareBenchmark: () -> Unit,
     onApplyBenchmarkRecommendation: () -> Unit,
     onUpdateSvpConfig: ((SvpConfig) -> SvpConfig) -> Unit,
+    onToggleControlsLock: () -> Unit,
+    onSetLoopMode: (LoopMode) -> Unit,
+    onMarkAbLoopStart: () -> Unit,
+    onMarkAbLoopEnd: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
     onDismissYouTubeVerify: () -> Unit,
     onRetryAfterYouTubeVerify: () -> Unit,
@@ -285,9 +293,15 @@ fun FlowSyncApp(
                             onResetSubtitleStyle = onResetSubtitleStyle,
                             onUpdatePictureTuning = onUpdatePictureTuning,
                             onResetPictureTuning = onResetPictureTuning,
+                            onUpdateAudioEnhancement = onUpdateAudioEnhancement,
                             onRunHardwareBenchmark = onRunHardwareBenchmark,
                             onApplyBenchmarkRecommendation = onApplyBenchmarkRecommendation,
                             onUpdateSvpConfig = onUpdateSvpConfig,
+                            onToggleControlsLock = onToggleControlsLock,
+                            onSetLoopMode = onSetLoopMode,
+                            onMarkAbLoopStart = onMarkAbLoopStart,
+                            onMarkAbLoopEnd = onMarkAbLoopEnd,
+                            onClearAbLoop = onClearAbLoop,
                             onOpenYouTubeVerify = {
                                 if (uiState.isFullscreen) onToggleFullscreen(false)
                                 onOpenYouTubeVerify()
@@ -358,9 +372,15 @@ private fun ActiveTabContent(
     onResetSubtitleStyle: () -> Unit,
     onUpdatePictureTuning: ((PictureTuningConfig) -> PictureTuningConfig) -> Unit,
     onResetPictureTuning: () -> Unit,
+    onUpdateAudioEnhancement: ((AudioEnhancementConfig) -> AudioEnhancementConfig) -> Unit,
     onRunHardwareBenchmark: () -> Unit,
     onApplyBenchmarkRecommendation: () -> Unit,
     onUpdateSvpConfig: ((SvpConfig) -> SvpConfig) -> Unit,
+    onToggleControlsLock: () -> Unit,
+    onSetLoopMode: (LoopMode) -> Unit,
+    onMarkAbLoopStart: () -> Unit,
+    onMarkAbLoopEnd: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onOpenYouTubeVerify: () -> Unit
 ) {
     when (uiState.activeTab) {
@@ -418,7 +438,13 @@ private fun ActiveTabContent(
             onResetSubtitleStyle = onResetSubtitleStyle,
             onUpdatePictureTuning = onUpdatePictureTuning,
             onResetPictureTuning = onResetPictureTuning,
+            onUpdateAudioEnhancement = onUpdateAudioEnhancement,
             onUpdateSvpConfig = onUpdateSvpConfig,
+            onToggleControlsLock = onToggleControlsLock,
+            onSetLoopMode = onSetLoopMode,
+            onMarkAbLoopStart = onMarkAbLoopStart,
+            onMarkAbLoopEnd = onMarkAbLoopEnd,
+            onClearAbLoop = onClearAbLoop,
             onRetryOrOpenHome = {
                 if (uiState.isFullscreen) onToggleFullscreen(false)
                 onSelectTab(AppTab.HOME)

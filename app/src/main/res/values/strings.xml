@@ -101,4 +101,21 @@
     <string name="label_picture_saturation">Saturation</string>
     <string name="label_picture_warmth">Warmth</string>
     <string name="label_picture_sharpness">Sharpening</string>
+    <string name="label_audio_enhancement">Equalizer &amp; Audio Boost</string>
+    <string name="subtitle_audio_enhancement">Platform EQ, bass boost and loudness gain applied to the active audio session</string>
+    <string name="section_audio_equalizer">AUDIO ENHANCEMENT</string>
+    <string name="label_equalizer_bands">5-Band Equalizer</string>
+    <string name="label_bass_boost">Bass Boost</string>
+    <string name="label_loudness_gain">Loudness / Night Gain</string>
+    <string name="note_audio_effect_support">Some devices and emulators do not expose every audio effect; unsupported effects are skipped automatically.</string>
+    <string name="label_controls_locked">LOCKED</string>
+    <string name="btn_unlock_controls">Unlock controls</string>
+    <string name="cd_lock_controls">Lock player controls</string>
+    <string name="cd_toggle_loop_mode">Change loop mode (off, repeat one, A-B loop)</string>
+    <string name="menu_loop_set_a">Set point A at %1$s</string>
+    <string name="menu_loop_set_b">Set point B at %1$s</string>
+    <string name="menu_loop_clear_ab">Clear A–B points</string>
+    <string name="label_live_settings">LIVE SETTINGS</string>
+    <string name="label_settings_preview_hint">Tune while you watch</string>
+    <string name="cd_close_settings_sidebar">Close settings sidebar</string>
 </resources>

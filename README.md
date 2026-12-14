@@ -1,125 +1,100 @@
 <p align="center">
-  <img src="app/src/main/res/drawable/ic_flowsync_fg_1797040282630.webp" alt="FlowSync App Icon" width="128" />
+  <img src="app/src/main/res/drawable/ic_flowsync_fg_1797040282630.webp" alt="FlowSync logo" width="128" />
 </p>
 
 <h1 align="center">FlowSync</h1>
 
 <p align="center">
-  <strong>Real-Time SVP Optical Flow Video Player for Android</strong>
+  <strong>Real-time SVP-style optical flow video player for Android.</strong><br>
+  Interpolates native 24/30 FPS video up to 60–144 FPS using OpenGL ES 3.0 dense block matching and a multi-core CPU fallback.<br>
+  <sub>Android 7.0+ (API 24). Built with Kotlin, Jetpack Compose, Media3 (ExoPlayer) &amp; OpenGL ES.</sub>
 </p>
 
-**FlowSync** (`com.aistudio.flowsync.xvmkqr`) is an Android Kotlin + Jetpack Compose video player featuring real-time, SmoothVideo Project (SVP)-inspired **Motion-Compensated Frame Interpolation (MCFI)** from native 24/30 FPS up to 60–144 FPS using OpenGL ES 3.0 shaders and a multi-core CPU fallback engine.
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Android-22D3EE" />
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-5B8CFF" />
+  <img alt="OpenGL ES" src="https://img.shields.io/badge/OpenGL%20ES-3.0%20FP16-34D399" />
+  <a href="https://github.com/askairt/flowsync/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/askairt/flowsync?label=download" /></a>
+</p>
 
----
+## Download
 
-## Key Features
+Grab the latest APK from **[Releases](https://github.com/askairt/flowsync/releases/latest)**, then allow installation from unknown sources when Android asks.
 
-### 1. SVP-Style Optical Flow Frame Interpolation Engine
-- **GPU Single-Level Dense Block Matching (`SvpGlRenderer` + `OpticalFlowShaders`)**:
-  - Captures hardware-decoded ExoPlayer frames zero-copy via `SurfaceTexture` (OES) into a two-frame RGBA ring buffer.
-  - Runs a **single-level dense block matcher** (`160×90`) on the GPU mirroring `CpuMotionEstimator`: packed luma, dense 4×4-tap SAD with zero-motion bias, LDSP/SDSP diamond search, two-stage parabolic sub-pixel refinement, and a component-wise 3×3 median filter.
-  - Pins flow textures to **8-bit `RGBA`** (matching CPU precision) and emits a divergence/occlusion measure from the median pass so the MCFI present pass applies single-sided occlusion fill, a continuous blend curve, stronger artifact gating, and a warp-vs-raw fallback.
-  - Automatically falls back to the CPU estimator if any GPU flow shader fails to link.
-- **CPU Multi-Core Hybrid Fallback (`CpuMotionEstimator`)**:
-  - Parallel **Diamond-Search block matching** (`Fine 8px`, `Balanced 12px`, `Coarse 16px`) with early-exit SAD, hoisted column clamps, in-place median sorting, and true search-range `maxFlowUv` scaling across configurable CPU threads (`1..cores`) with GPU motion-vector frame warping.
-- **On-Device Benchmark (`FlowSyncBenchmark`)**:
-  - Benchmarks the motion estimator across `Fine 8px`, `Balanced 12px`, and `Coarse 16px` grids to recommend an optimal grid and target FPS for the device's display refresh rate.
-- **Exact Refresh-Rate Pacing (`SvpPlayerSurface` + `MainActivity`)**:
-  - `GLSurfaceView` runs in `RENDERMODE_WHEN_DIRTY` driven by a VSync-aligned `Choreographer` frame pacer plus `Surface.setFrameRate` (`API 30+/31+`) and `WindowManager.LayoutParams.preferredDisplayModeId` so choosing `60 FPS` on a `120 Hz` panel drops cleanly to `60 Hz` instead of spinning at `120 Hz`.
-- **SVP Tuning Profiles (`SvpModels.kt`)**:
-  - **Uniform (`1m`)**: Maximum continuous fluidity across every frame.
-  - **Adaptive (`2m`)**: Balanced fluidity with fast-action recovery & occlusion fill (default).
-  - **Anime / Cel**: Strong artifact masking + coarser blocks to protect sharp linework in 12–24 FPS animation.
-  - **Cinema Judder Fix**: Subtle 24 FPS telecine judder smoothing.
-  - **Split-Screen A/B Compare** (draggable divider comparing `NATIVE FPS` vs `FLOWSYNC FPS`) and **Motion Vector Overlay** visualizer.
+- **Android 7.0+** (API 24). `RGBA16F` half-float GPU flow is enabled automatically on capable GLES 3.0+ GPUs (Adreno/Mali), with seamless 8-bit `RGBA8` and multi-core CPU fallbacks on older devices or emulators.
+- **Zero storage permissions**: local videos and subtitle files are opened via Android's Storage Access Framework (`OpenDocument`).
 
-### 2. Multi-Source Playback & YouTube Anti-403 Extraction
-- **Supported Sources**: Direct MP4/WebM URLs, Adaptive **HLS** (`.m3u8`), **MPEG-DASH** (`.mpd`), **RTSP**, local device videos (`ACTION_OPEN_DOCUMENT` SAF zero-permission picker), and shared/pasted **YouTube** URLs (`watch?v=`, `youtu.be/`, `shorts/`, `live/`).
-- **YouTube Extraction Pipeline (`NewPipeYouTubeExtractor` + `YouTubeStreamResolver` + `YouTubeSignInDialog`)**:
-  - **Primary**: TeamNewPipe `NewPipeExtractor` (`v0.27.1`) with embedded Rhino JS `n`-parameter & `signatureCipher` solving.
-  - **Header Alignment**: Matches every `googlevideo.com` URL's `c=` query tag (`ANDROID_VR`, `IOS`, `ANDROID`, `WEB`, etc.) to its exact `User-Agent` (applied independently to video and audio `MediaSource`s).
-  - **Active Pre-Playback Probe**: Tiny `Range: bytes=0-63` check (plus deep `.m3u8` master → variant → first segment verification) before ExoPlayer starts playback.
-  - **Interactive YouTube Verification Fallback**: In-app `WebView` (`YouTubeSignInDialog`) lets users sign in if YouTube triggers network bot checks, captures cookies + `SAPISIDHASH`, and intercepts clean full-file `ytInitialPlayerResponse` / progressive/adaptive streams while ignoring chunked UMP/MSE URLs.
-- **Curated Showcase Streams (`YouTubeStreamResolver.CURATED_TEST_STREAMS`)**:
-  - *Tears of Steel* (24 FPS adaptive HLS), *Big Buck Bunny* (adaptive HLS), *Sintel* (24 FPS DASH with 10 subtitle languages), *Adaptive HLS Showcase*, plus curated YouTube K-pop performance MVs (*NewJeans - OMG*, *ILLIT - It's Me*, *BABYMONSTER - SHEESH*).
+## Highlights
 
-### 3. Cinema Player UX, Adaptive Layouts & Gestures
-- **Fullscreen Gestures**:
-  - **Right Edge Vertical Swipe**: Adjusts `STREAM_MUSIC` media volume with HUD indicator.
-  - **Left Edge Vertical Swipe**: Adjusts per-window brightness (automatically restores `BRIGHTNESS_OVERRIDE_NONE` on exit).
-  - **Double-Tap Left / Right**: Seeks `-5s` / `+5s` (accumulating on rapid taps); center double-tap toggles play/pause.
-  - **Pinch-to-Zoom (`1.0×–4.0×`) & Pan** with clamped bounds and 1-tap `Reset` pill.
-- **Display & Track Controls**:
-  - **Scale Modes**: `Fit to Screen`, `Crop / Zoom`, and `Stretch` (persisted default).
-  - **Automatic Vertical Video Detection**: Automatically keeps fullscreen in portrait orientation for 9:16 vertical videos.
-  - **Audio Track Switcher** (when source has multiple audio streams).
-  - **Subtitles**: Embedded DASH/HLS/container tracks, external `.srt`, `.vtt`, `.ass`, `.ssa`, `.ttml` loader via Android Storage Access Framework (`OpenDocument`), online subtitle search/download (`OnlineSubtitleService` + `OnlineSubtitleSheet`), and subtitle timing offset adjustment (`SubtitleTimeShifter`).
-- **Background Playback & Picture-in-Picture**: Foreground `mediaPlayback` service (`FlowSyncPlaybackService`) and Android PiP support (`MainActivity`).
-- **Adaptive Portrait & Landscape Layouts**:
-  - Portrait displays video stage + scrollable SVP Studio Console below; non-fullscreen Landscape switches automatically to a 62% / 38% side-by-side split layout with `NavigationRail` while keeping the `GLSurfaceView` & `MediaCodec` surface in a single persistent composition slot.
+**Optical Flow Engine (`BM16 FP16` / `BM16 8B`)**
+- **Single-Level Dense GPU Block Matching (`SvpGlRenderer` + `OpticalFlowShaders`)**: captures hardware-decoded ExoPlayer frames zero-copy via `SurfaceTexture` (OES) into a two-frame ring buffer, then runs `160×90` dense 4×4-tap SAD with zero-motion bias, LDSP/SDSP diamond search, two-stage parabolic sub-pixel refinement, and 3×3 component-wise median filtering.
+- **Per-Axis Flow Range & `RGBA16F` Precision**: `vec2` flow normalization (`0.100` horizontal / `0.1778` vertical) with per-axis clip gating, NaN/Inf sanitization, and a 1×1 GPU scene-cut probe (`CUT_MEAN_FS`) for clean whole-frame fallbacks on hard cuts.
+- **Multi-Core CPU Fallback (`CpuMotionEstimator`)**: parallel Diamond-Search block matching (`Fine 8px`, `Balanced 12px`, `Coarse 16px`) with early-exit SAD, hoisted column clamps, and in-place median sorting. Automatically activates if any GPU flow shader fails to link.
+- **Exact Refresh-Rate Pacing**: `GLSurfaceView` runs in `RENDERMODE_WHEN_DIRTY` driven by a VSync-aligned `Choreographer` pacer + `Surface.setFrameRate` / `preferredDisplayModeId` so 60 FPS targets don't spin at 120 Hz.
+- **SVP Tuning Profiles & Benchmark**: `Uniform (1m)`, `Adaptive (2m)`, `Anime / Cel`, and `Cinema Judder Fix`, plus Split-Screen A/B Compare, Motion Vector Overlay, and an on-device `FlowSyncBenchmark` preset recommender.
 
----
+**Player, Gestures & Audio**
+- **Landscape Fullscreen Settings Sidebar**: translucent 320 dp right-hand slide-in sidebar (Motion · Audio · Captions · Online · Queue) so small-screen phones keep ~64% of the live interpolated video visible while tweaking settings.
+- **Screen Lock Mode**: disables accidental touch/swipe/double-tap/pinch gestures in fullscreen with an auto-hiding tap-to-reveal Unlock pill.
+- **Loop Mode**: cycle `Off` → `Loop One` (`REPEAT_MODE_ONE`) or set custom **A–B Loop** points with live timestamp badge and automatic wrap-around.
+- **Equalizer & Audio Enhancement**: built-in `Equalizer`, `BassBoost`, and `LoudnessEnhancer` (`AudioEnhancementController`) with 6 presets (`Flat`, `Cinema`, `Vocal Boost`, `Bass Boost`, `Night Mode`, `Custom`), 5-band sliders, and persistent settings.
+- **Cinema Gestures & Display**: right-edge volume swipe, left-edge brightness swipe, double-tap left/right ±5s seek, center double-tap play/pause, pinch-to-zoom (`1.0×–4.0×`) & pan, `Fit / Crop / Stretch` scale modes, auto-portrait for 9:16 vertical videos, Picture-in-Picture, and foreground `FlowSyncPlaybackService`.
 
-## Screen Overview
+**Multi-Source Playback & Subtitles**
+- **Supported Sources**: direct MP4/WebM URLs, Adaptive **HLS** (`.m3u8`), **MPEG-DASH** (`.mpd`), **RTSP**, local device videos, and shared/pasted **YouTube** links (`watch?v=`, `youtu.be/`, `shorts/`, `live/`).
+- **YouTube Anti-403 Pipeline**: `NewPipeExtractor` (`v0.27.1`) with per-track `c=` client `User-Agent` matching, pre-playback `Range: bytes=0-63` & HLS segment probing, and an optional in-app `WebView` sign-in fallback (`YouTubeSignInDialog`) for bot-checked networks.
+- **Subtitles & Audio Tracks**: embedded DASH/HLS tracks, external `.srt`/`.vtt`/`.ass`/`.ssa`/`.ttml` loader, online subtitle search/download (`OnlineSubtitleService`), and live subtitle timing offset (`SubtitleTimeShifter`).
+
+## Screens
 
 | Screen | File | Purpose |
 | :--- | :--- | :--- |
-| **Home** | `app/src/main/java/com/example/ui/HomeScreen.kt` | Stream URL/YouTube launcher, clipboard paste, local SAF video picker, curated showcase cards, persistent Recent Streams list |
-| **Player** | `app/src/main/java/com/example/ui/PlayerScreen.kt` | OpenGL SVP video stage, telemetry HUD, fullscreen/landscape adaptive UI, swipe volume/brightness HUD, double-tap seek pills, quick SVP bottom sheet |
-| **Engine Lab** | `app/src/main/java/com/example/ui/EngineLabScreen.kt` | Hardware GPU/CPU profiling card, Target FPS selector, Backend mode (`Auto`, `GPU`, `CPU`), SVP profile/grid/masking/scene-cut controls |
-| **YouTube Sign-In** | `app/src/main/java/com/example/ui/YouTubeSignInDialog.kt` | Optional WebView authentication & stream capture modal on bot-check/403 networks |
-
----
+| **Home** | `ui/HomeScreen.kt` | Stream URL/YouTube launcher, clipboard paste, local SAF picker, curated showcase cards, persistent Recent Streams |
+| **Player** | `ui/PlayerScreen.kt` | OpenGL SVP video stage, telemetry HUD, landscape fullscreen sidebar, lock/loop/EQ controls, gestures |
+| **Engine Lab** | `ui/EngineLabScreen.kt` | GPU/CPU profiling card, Target FPS, Backend mode (`Auto`, `GPU`, `CPU`), SVP profile/grid/masking controls & benchmark |
+| **YouTube Sign-In** | `ui/YouTubeSignInDialog.kt` | Optional WebView authentication & stream capture modal on bot-check/403 networks |
 
 ## Project Structure
 
 ```text
 app/src/main/java/com/example/
-├── MainActivity.kt                  # Edge-to-edge activity, PiP, SAF video/subtitle pickers, refresh-rate mode switching, intent handling
+├── MainActivity.kt                    # Edge-to-edge activity, PiP, SAF pickers, refresh-rate mode switching, intent handling
 ├── data/
-│   ├── SvpModels.kt                 # Config, telemetry, scale modes, track & stream models, TargetFpsMode math
-│   └── PreferencesRepository.kt     # DataStore persistence for SVP settings & Recent Streams history
+│   ├── SvpModels.kt                   # Config, telemetry, loop/EQ/scale/track models, TargetFpsMode math
+│   └── PreferencesRepository.kt       # DataStore persistence for SVP, audio enhancement & Recent Streams
 ├── engine/
-│   ├── OpticalFlowShaders.kt        # GLSL ES shaders for packed luma, dense GPU block matching, 3x3 median/divergence, MCFI warp & split-screen
-│   ├── SvpGlRenderer.kt             # GLSurfaceView.Renderer managing SurfaceTexture, FBO ring buffer, 8-bit RGBA GPU flow & CPU fallback
-│   ├── CpuMotionEstimator.kt        # Multi-threaded Diamond-Search block matching (early-exit SAD, in-place median) & scene-cut detector
-│   ├── FlowSyncBenchmark.kt         # On-device motion estimator benchmark & preset recommender
-│   └── SvpPlayerSurface.kt          # Compose wrapper hosting GLSurfaceView, Choreographer pacer, and gesture detector
+│   ├── OpticalFlowShaders.kt          # GLSL ES shaders for packed luma, per-axis GPU block matching, 3x3 median, cut probe & MCFI warp
+│   ├── SvpGlRenderer.kt               # GLSurfaceView.Renderer managing SurfaceTexture, ring buffer, RGBA16F/RGBA8 flow & CPU fallback
+│   ├── CpuMotionEstimator.kt          # Multi-threaded Diamond-Search block matching (early-exit SAD, in-place median)
+│   ├── AudioEnhancementController.kt  # Equalizer, BassBoost & LoudnessEnhancer bound to ExoPlayer audioSessionId
+│   ├── FlowSyncBenchmark.kt           # On-device motion estimator benchmark & preset recommender
+│   └── SvpPlayerSurface.kt            # Compose wrapper hosting GLSurfaceView, Choreographer pacer & gesture detector
 ├── service/
-│   └── FlowSyncPlaybackService.kt   # Foreground mediaPlayback service for background playback controls
+│   └── FlowSyncPlaybackService.kt     # Foreground mediaPlayback service for background playback controls
 ├── stream/
-│   ├── ExternalIntentParser.kt      # Parses ACTION_SEND / ACTION_VIEW intents for YouTube, direct videos, and HLS/DASH/RTSP
-│   ├── NewPipeYouTubeExtractor.kt   # NewPipeExtractor v0.27.1 downloader, c= UA matching, WebView auth forwarding
-│   ├── OnlineSubtitleService.kt     # Online subtitle search and download client
-│   ├── SubtitleTimeShifter.kt       # Subtitle timestamp offset shifter
-│   ├── YouTubeCookieStore.kt        # YouTube cookie & SAPISIDHASH builder
-│   └── YouTubeStreamResolver.kt     # Curated streams, YouTube resolution pipeline, InnerTube fallback, deep Range/HLS prober
+│   ├── ExternalIntentParser.kt        # Parses ACTION_SEND / ACTION_VIEW intents for YouTube, direct videos, HLS/DASH/RTSP
+│   ├── NewPipeYouTubeExtractor.kt     # NewPipeExtractor v0.27.1 downloader, c= UA matching, WebView auth forwarding
+│   ├── OnlineSubtitleService.kt       # Online subtitle search and download client
+│   ├── SubtitleTimeShifter.kt         # Subtitle timestamp offset shifter
+│   ├── YouTubeCookieStore.kt          # YouTube cookie & SAPISIDHASH builder
+│   └── YouTubeStreamResolver.kt       # Curated streams, YouTube resolution pipeline, InnerTube fallback & deep prober
 ├── viewmodel/
-│   └── FlowSyncViewModel.kt         # Single source of truth state holder, ExoPlayer lifecycle, track/subtitle/seek/fallback handling
+│   └── FlowSyncViewModel.kt           # Single source of truth state holder, ExoPlayer lifecycle, tracks, loop, lock & EQ
 └── ui/
-    ├── FlowSyncApp.kt               # Single persistent Scaffold + NavigationBar/NavigationRail shell
-    ├── HomeScreen.kt                # Home feed & stream launcher
-    ├── PlayerScreen.kt              # Video player stage, HUDs, overlays & quick tune sheet
-    ├── PlayerStudioConsole.kt       # Portrait/landscape-split SVP studio controls
-    ├── PlayerExtrasSheets.kt        # Track, subtitle, picture tuning & playback bottom sheets
-    ├── OnlineSubtitleSheet.kt       # Online subtitle search & apply sheet
-    ├── EngineLabScreen.kt           # Optical flow settings, benchmark & hardware diagnostics
-    ├── YouTubeSignInDialog.kt       # WebView sign-in & stream fallback dialog
-    └── theme/Theme.kt               # Material 3 dark cinema theme (ElectricCyan, CinemaAmber, EmeraldLive, CrimsonAlert)
+    ├── FlowSyncApp.kt                 # Single persistent Scaffold + NavigationBar/NavigationRail shell
+    ├── HomeScreen.kt                  # Home feed & stream launcher
+    ├── PlayerScreen.kt                # Video player stage, HUDs, overlays & landscape fullscreen sidebar
+    ├── PlayerStudioConsole.kt         # Portrait/landscape-split SVP studio controls
+    ├── PlayerExtrasSheets.kt          # Track, subtitle, picture tuning & playback bottom sheets
+    ├── AudioEqualizerPanel.kt         # Equalizer preset chips, 5-band sliders, bass & loudness controls
+    ├── OnlineSubtitleSheet.kt         # Online subtitle search & apply sheet
+    ├── EngineLabScreen.kt             # Optical flow settings, benchmark & hardware diagnostics
+    ├── YouTubeSignInDialog.kt         # WebView sign-in & stream fallback dialog
+    └── theme/Theme.kt                 # Material 3 dark cinema theme
 ```
 
----
+## Build & Test
 
-## Build, Permissions & Testing
-
-### Permissions (`AndroidManifest.xml`)
-- `android.permission.INTERNET`
-- `android.permission.ACCESS_NETWORK_STATE`
-- `android.permission.FOREGROUND_SERVICE` & `android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK` (for `FlowSyncPlaybackService`)
-- `android.permission.POST_NOTIFICATIONS` (for media playback notification controls)
-- Media and subtitle selection use Android Storage Access Framework (`ActivityResultContracts.OpenDocument`) — **no** `READ_EXTERNAL_STORAGE` or `READ_MEDIA_VIDEO` permissions are requested.
-
-### Gradle Commands
 - **Build Debug APK** (outputs `app/build/outputs/apk/debug/app-debug.apk`):
   ```bash
   ./gradlew assembleDebug
@@ -128,3 +103,19 @@ app/src/main/java/com/example/
   ```bash
   ./gradlew :app:testDebugUnitTest --tests "com.example.FlowSyncCoreUnitTest"
   ```
+
+## Permissions
+
+- `android.permission.INTERNET` & `android.permission.ACCESS_NETWORK_STATE`
+- `android.permission.FOREGROUND_SERVICE` & `android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK` (for `FlowSyncPlaybackService`)
+- `android.permission.POST_NOTIFICATIONS` (for media playback notification controls)
+
+## Also Check Out
+
+- **[Bitstream](https://github.com/itswill00/bitstream)** — Looking for a full-featured, zero-setup Android media center? Check out my friend's open-source CloudStream alternative with a sleek liquid-glass UI, `.cs3` extension support, and built-in play-in-another-app hand-off that pairs great with FlowSync.
+
+## Credits
+
+- **[AndroidX Media3](https://github.com/androidx/media)** — ExoPlayer, HLS/DASH/RTSP, and OkHttp DataSource.
+- **[NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — YouTube stream extraction.
+- **[itswill00](https://github.com/itswill00)** — Single-level GPU block-matching engine & CPU estimator optimizations ([#1](https://github.com/askairt/flowsync/pull/1)).

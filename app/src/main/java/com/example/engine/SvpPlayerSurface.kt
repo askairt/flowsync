@@ -70,10 +70,12 @@ fun SvpPlayerSurface(
     onVerticalEdgeSwipeStart: (Boolean) -> Unit = {},
     onVerticalEdgeSwipeDelta: (Boolean, Float) -> Unit = { _, _ -> },
     onVerticalEdgeSwipeEnd: () -> Unit = {},
+    gesturesEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestGesturesEnabled = rememberUpdatedState(gesturesEnabled)
     val latestConfig = rememberUpdatedState(config)
     val latestPlaying = rememberUpdatedState(isPlaying)
     val latestScaleMode = rememberUpdatedState(scaleMode)
@@ -83,6 +85,16 @@ fun SvpPlayerSurface(
     val latestPanY = rememberUpdatedState(panOffsetY)
     val latestVideoW = rememberUpdatedState(videoWidth)
     val latestVideoH = rememberUpdatedState(videoHeight)
+    // Gesture detectors below run inside pointerInput(Unit), so their lambdas are captured once.
+    // Route taps through rememberUpdatedState or they keep firing the callbacks of the very first
+    // composition (e.g. a tap while screen-locked would never see isControlsLocked == true).
+    val latestOnSingleTap = rememberUpdatedState(onSingleTap)
+    val latestOnDoubleTapSide = rememberUpdatedState(onDoubleTapSide)
+    val latestEdgeSwipeStart = rememberUpdatedState(onVerticalEdgeSwipeStart)
+    val latestEdgeSwipeDelta = rememberUpdatedState(onVerticalEdgeSwipeDelta)
+    val latestEdgeSwipeEnd = rememberUpdatedState(onVerticalEdgeSwipeEnd)
+    val latestSplitDividerChanged = rememberUpdatedState(onSplitDividerChanged)
+    val latestZoomPanChanged = rememberUpdatedState(onZoomPanChanged)
     val glViewRef = remember { AtomicReference<GLSurfaceView?>(null) }
 
     val renderer = remember {
@@ -290,18 +302,18 @@ fun SvpPlayerSurface(
         modifier = modifier
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = { onSingleTap() },
+                    onTap = { latestOnSingleTap.value() },
                     onDoubleTap = { offset ->
-                        if (latestFullscreen.value && size.width > 0) {
+                        if (latestGesturesEnabled.value && latestFullscreen.value && size.width > 0) {
                             val ratio = offset.x / size.width.toFloat()
                             val zone = when {
                                 ratio < 0.45f -> -1
                                 ratio > 0.55f -> 1
                                 else -> 0
                             }
-                            onDoubleTapSide(zone)
+                            latestOnDoubleTapSide.value(zone)
                         } else {
-                            onSingleTap()
+                            latestOnSingleTap.value()
                         }
                     }
                 )
@@ -310,7 +322,10 @@ fun SvpPlayerSurface(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(Unit) {
+                // Screen-lock mode disables pinch / pan / edge-swipe / split-drag gestures; only the
+                // outer single-tap (to reveal the floating Unlock button) stays live.
+                .pointerInput(gesturesEnabled) {
+                    if (!gesturesEnabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startX = down.position.x
@@ -328,7 +343,7 @@ fun SvpPlayerSurface(
                                     if (dragMode == SurfaceDragMode.VOLUME_SWIPE ||
                                         dragMode == SurfaceDragMode.BRIGHTNESS_SWIPE
                                     ) {
-                                        onVerticalEdgeSwipeEnd()
+                                        latestEdgeSwipeEnd.value()
                                     }
                                     dragMode = SurfaceDragMode.PINCH_ZOOM
                                     val zoomChange = event.calculateZoom()
@@ -351,7 +366,7 @@ fun SvpPlayerSurface(
                                             panX = latestPanX.value + dxNdc,
                                             panY = latestPanY.value + dyNdc
                                         )
-                                        onZoomPanChanged(nextZoom, clampedX, clampedY)
+                                        latestZoomPanChanged.value(nextZoom, clampedX, clampedY)
                                         event.changes.forEach { it.consume() }
                                     }
                                 } else {
@@ -378,9 +393,9 @@ fun SvpPlayerSurface(
                                                     } else {
                                                         SurfaceDragMode.BRIGHTNESS_SWIPE
                                                     }
-                                                    onVerticalEdgeSwipeStart(isRight)
+                                                    latestEdgeSwipeStart.value(isRight)
                                                     val deltaFrac = -totalDrag.y / (size.height * 0.65f)
-                                                    onVerticalEdgeSwipeDelta(isRight, deltaFrac)
+                                                    latestEdgeSwipeDelta.value(isRight, deltaFrac)
                                                     event.changes.forEach { it.consume() }
                                                 }
                                                 splitEnabled && abs(totalDrag.x) >= abs(totalDrag.y) -> {
@@ -407,18 +422,18 @@ fun SvpPlayerSurface(
                                                     panX = latestPanX.value + dxNdc,
                                                     panY = latestPanY.value + dyNdc
                                                 )
-                                                onZoomPanChanged(latestZoom.value, clampedX, clampedY)
+                                                latestZoomPanChanged.value(latestZoom.value, clampedX, clampedY)
                                                 event.changes.forEach { it.consume() }
                                             }
                                             SurfaceDragMode.VOLUME_SWIPE -> {
                                                 if (size.height > 0 && panChange.y != 0f) {
-                                                    onVerticalEdgeSwipeDelta(true, -panChange.y / (size.height * 0.65f))
+                                                    latestEdgeSwipeDelta.value(true, -panChange.y / (size.height * 0.65f))
                                                 }
                                                 event.changes.forEach { it.consume() }
                                             }
                                             SurfaceDragMode.BRIGHTNESS_SWIPE -> {
                                                 if (size.height > 0 && panChange.y != 0f) {
-                                                    onVerticalEdgeSwipeDelta(false, -panChange.y / (size.height * 0.65f))
+                                                    latestEdgeSwipeDelta.value(false, -panChange.y / (size.height * 0.65f))
                                                 }
                                                 event.changes.forEach { it.consume() }
                                             }
@@ -426,7 +441,7 @@ fun SvpPlayerSurface(
                                                 if (size.width > 0) {
                                                     val nextRatio = (latestConfig.value.splitDividerRatio + panChange.x / size.width)
                                                         .coerceIn(0.12f, 0.88f)
-                                                    onSplitDividerChanged(nextRatio)
+                                                    latestSplitDividerChanged.value(nextRatio)
                                                 }
                                                 event.changes.forEach { it.consume() }
                                             }
@@ -439,7 +454,7 @@ fun SvpPlayerSurface(
                             if (dragMode == SurfaceDragMode.VOLUME_SWIPE ||
                                 dragMode == SurfaceDragMode.BRIGHTNESS_SWIPE
                             ) {
-                                onVerticalEdgeSwipeEnd()
+                                latestEdgeSwipeEnd.value()
                             }
                         }
                     }

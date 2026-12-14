@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val SUB_FONT_SP = floatPreferencesKey("sub_font_sp")
         val SUB_BOTTOM_DP = intPreferencesKey("sub_bottom_dp")
         val SUB_BACKDROP_OPACITY = floatPreferencesKey("sub_backdrop_opacity")
+        val AUDIO_ENHANCEMENT = stringPreferencesKey("audio_enhancement_config")
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val RECENT_STREAMS = stringPreferencesKey("recent_streams_json")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
@@ -92,7 +93,9 @@ class PreferencesRepository(private val context: Context) {
                 fontSizeSp = (prefs[Keys.SUB_FONT_SP] ?: 16f).coerceIn(12f, 26f),
                 bottomMarginDp = (prefs[Keys.SUB_BOTTOM_DP] ?: 24).coerceIn(8, 120),
                 backdropOpacity = (prefs[Keys.SUB_BACKDROP_OPACITY] ?: 0.80f).coerceIn(0f, 1f)
-            )
+            ),
+            audioEnhancement = AudioEnhancementConfig.decode(prefs[Keys.AUDIO_ENHANCEMENT])
+                ?: AudioEnhancementConfig()
         )
     }
 
@@ -141,6 +144,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SUB_FONT_SP] = config.subtitleStyle.fontSizeSp.coerceIn(12f, 26f)
             prefs[Keys.SUB_BOTTOM_DP] = config.subtitleStyle.bottomMarginDp.coerceIn(8, 120)
             prefs[Keys.SUB_BACKDROP_OPACITY] = config.subtitleStyle.backdropOpacity.coerceIn(0f, 1f)
+            prefs[Keys.AUDIO_ENHANCEMENT] = config.audioEnhancement.sanitized().encode()
         }
     }
 

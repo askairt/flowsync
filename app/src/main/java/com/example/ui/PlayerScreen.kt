@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.provider.Settings
 import android.view.Surface
@@ -11,14 +12,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -31,8 +37,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -43,6 +51,7 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -52,9 +61,13 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -70,6 +83,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -98,6 +113,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -108,8 +124,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.AudioEnhancementConfig
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
+import com.example.data.LoopMode
 import com.example.data.MediaTrackOption
 import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
@@ -138,6 +156,17 @@ private enum class GestureHudType {
     VOLUME,
     BRIGHTNESS
 }
+
+/** Panels rendered either as a bottom sheet (portrait) or a right-hand sidebar (landscape fullscreen). */
+private enum class PlayerPanel(val label: String) {
+    SVP_TUNE("Motion"),
+    AUDIO("Audio"),
+    CAPTIONS("Captions"),
+    ONLINE_SUBTITLES("Online"),
+    QUEUE("Queue")
+}
+
+private val PLAYER_SIDEBAR_WIDTH = 320.dp
 
 internal data class PlayerStageBounds(
     val isLandscapeSplit: Boolean,
@@ -197,7 +226,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     uiState: FlowSyncUiState,
@@ -239,21 +268,26 @@ fun PlayerScreen(
     onResetSubtitleStyle: () -> Unit,
     onUpdatePictureTuning: ((PictureTuningConfig) -> PictureTuningConfig) -> Unit,
     onResetPictureTuning: () -> Unit,
+    onUpdateAudioEnhancement: ((AudioEnhancementConfig) -> AudioEnhancementConfig) -> Unit,
     onUpdateSvpConfig: ((SvpConfig) -> SvpConfig) -> Unit,
+    onToggleControlsLock: () -> Unit,
+    onSetLoopMode: (LoopMode) -> Unit,
+    onMarkAbLoopStart: () -> Unit,
+    onMarkAbLoopEnd: () -> Unit,
+    onClearAbLoop: () -> Unit,
     onRetryOrOpenHome: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
     var controlsVisible by remember { mutableStateOf(true) }
-    var showQuickSvpSheet by remember { mutableStateOf(false) }
-    var showOnlineSubtitleSheet by remember { mutableStateOf(false) }
-    var showSubtitleSyncSheet by remember { mutableStateOf(false) }
-    var showQueueSheet by remember { mutableStateOf(false) }
+    var activePanel by remember { mutableStateOf<PlayerPanel?>(null) }
+    var showUnlockButton by remember { mutableStateOf(false) }
 
     // Fullscreen vertical edge swipe state (Right = Volume, Left = Brightness)
     var gestureHudType by remember { mutableStateOf<GestureHudType?>(null) }
@@ -313,10 +347,38 @@ fun PlayerScreen(
         }
     }
 
+    // Screen lock hides the HUD and every settings panel, then flashes the Unlock affordance
+    LaunchedEffect(uiState.isControlsLocked) {
+        if (uiState.isControlsLocked) {
+            controlsVisible = false
+            activePanel = null
+            showUnlockButton = true
+        } else {
+            showUnlockButton = false
+            // Unlocking brings the playback HUD straight back so gestures/taps are discoverable again
+            controlsVisible = true
+        }
+    }
+
+    // The floating Unlock button fades back out so the locked frame stays clean
+    LaunchedEffect(showUnlockButton) {
+        if (showUnlockButton) {
+            delay(3_200L)
+            showUnlockButton = false
+        }
+    }
+
     val media = uiState.currentMedia
     val config = uiState.svpConfig
     val telemetry = uiState.telemetry
     val isPip = uiState.isInPictureInPicture
+    val isLandscapeLayout = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    // Landscape fullscreen uses a translucent right-hand sidebar so the interpolated frame stays
+    // visible on the left ~60% of a phone screen while settings are adjusted live.
+    val useLandscapeSidebar = uiState.isFullscreen && isLandscapeLayout && !isPip
+    val effectiveControlsVisible = controlsVisible &&
+        !uiState.isControlsLocked &&
+        !(useLandscapeSidebar && activePanel != null)
 
     val layoutDirection = LocalLayoutDirection.current
     val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -418,9 +480,19 @@ fun PlayerScreen(
                         onUpdateSvpConfig { it.copy(splitDividerRatio = ratio) }
                     },
                     onZoomPanChanged = onZoomPanChanged,
-                    onSingleTap = { controlsVisible = !controlsVisible },
+                    gesturesEnabled = !uiState.isControlsLocked,
+                    onSingleTap = {
+                        if (uiState.isControlsLocked) {
+                            // While locked a tap may only ever reveal the Unlock pill, never hide it
+                            showUnlockButton = true
+                        } else if (useLandscapeSidebar && activePanel != null) {
+                            activePanel = null
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
+                    },
                     onDoubleTapSide = { zone ->
-                        if (media != null && !uiState.isResolving) {
+                        if (media != null && !uiState.isResolving && !uiState.isControlsLocked) {
                             when (zone) {
                                 -1, 1 -> {
                                     val deltaMs = if (zone == 1) 5_000L else -5_000L
@@ -509,7 +581,7 @@ fun PlayerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = if (controlsVisible) 58.dp else 12.dp),
+                            .padding(horizontal = 12.dp, vertical = if (effectiveControlsVisible) 58.dp else 12.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Surface(
@@ -549,7 +621,7 @@ fun PlayerScreen(
                     val subStyle = config.subtitleStyle
                     val effectiveBottomPad = if (isPip) {
                         8.dp
-                    } else if (controlsVisible) {
+                    } else if (effectiveControlsVisible) {
                         maxOf(86, subStyle.bottomMarginDp + 58).dp
                     } else {
                         subStyle.bottomMarginDp.dp
@@ -599,7 +671,7 @@ fun PlayerScreen(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = if (controlsVisible) 52.dp else 12.dp, start = 12.dp)
+                        .padding(top = if (effectiveControlsVisible) 52.dp else 12.dp, start = 12.dp)
                 ) {
                     if (resumedMs != null) {
                         Surface(
@@ -643,7 +715,7 @@ fun PlayerScreen(
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(top = if (controlsVisible) 50.dp else 10.dp, start = 10.dp)
+                            .padding(top = if (effectiveControlsVisible) 50.dp else 10.dp, start = 10.dp)
                             .testTag("reset_zoom_button")
                     ) {
                         Row(
@@ -674,7 +746,14 @@ fun PlayerScreen(
                         config = config,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = if (controlsVisible) 50.dp else 10.dp, end = 10.dp)
+                            .padding(
+                                top = if (effectiveControlsVisible) 50.dp else 10.dp,
+                                end = if (useLandscapeSidebar && activePanel != null) {
+                                    PLAYER_SIDEBAR_WIDTH + 10.dp
+                                } else {
+                                    10.dp
+                                }
+                            )
                     )
                 }
 
@@ -743,9 +822,56 @@ fun PlayerScreen(
                     }
                 }
 
+                // A–B loop position badge
+                if (!isPip && media != null && uiState.loopMode == LoopMode.AB_LOOP) {
+                    AbLoopBadge(
+                        startMs = uiState.abLoopStartMs,
+                        endMs = uiState.abLoopEndMs,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = if (effectiveControlsVisible) 50.dp else 10.dp, start = 12.dp)
+                    )
+                }
+
+                // Screen lock keeps the frame completely clean and only shows a transient Unlock pill
+                AnimatedVisibility(
+                    visible = !isPip && uiState.isControlsLocked && media != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(if (useLandscapeSidebar) Alignment.TopStart else Alignment.TopEnd)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Surface(
+                        color = CinemaOverlayGlass,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier.testTag("controls_locked_badge")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = CinemaSignalAccent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.label_controls_locked),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaOverlayInk,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
                 // Interactive Cinema Playback Overlay Controls
                 AnimatedVisibility(
-                    visible = !isPip && controlsVisible && media != null,
+                    visible = !isPip && effectiveControlsVisible && media != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize()
@@ -760,7 +886,7 @@ fun PlayerScreen(
                         onSeekBy = onSeekBy,
                         onPlayPrevious = onPlayPreviousInQueue,
                         onPlayNext = onPlayNextInQueue,
-                        onOpenQueue = { showQueueSheet = true },
+                        onOpenQueue = { activePanel = PlayerPanel.QUEUE },
                         onEnterPip = onEnterPip,
                         onSelectQuality = onSelectQuality,
                         onSetPlaybackSpeed = onSetPlaybackSpeed,
@@ -769,11 +895,16 @@ fun PlayerScreen(
                         onSelectSubtitleTrack = onSelectSubtitleTrack,
                         onDisableSubtitles = onDisableSubtitles,
                         onPickSubtitleFile = onPickSubtitleFile,
-                        onOpenOnlineSubtitles = { showOnlineSubtitleSheet = true },
-                        onOpenSubtitleSyncStyle = { showSubtitleSyncSheet = true },
+                        onOpenOnlineSubtitles = { activePanel = PlayerPanel.ONLINE_SUBTITLES },
+                        onOpenSubtitleSyncStyle = { activePanel = PlayerPanel.CAPTIONS },
                         onLoadOnlineSubtitle = { sub -> onLoadOnlineSubtitle(sub) {} },
-                        onOpenSvpSheet = { showQuickSvpSheet = true },
-                        onToggleFullscreen = { onToggleFullscreen(!uiState.isFullscreen) }
+                        onOpenSvpSheet = { activePanel = PlayerPanel.SVP_TUNE },
+                        onToggleFullscreen = { onToggleFullscreen(!uiState.isFullscreen) },
+                        onToggleControlsLock = onToggleControlsLock,
+                        onSetLoopMode = onSetLoopMode,
+                        onMarkAbLoopStart = onMarkAbLoopStart,
+                        onMarkAbLoopEnd = onMarkAbLoopEnd,
+                        onClearAbLoop = onClearAbLoop
                     )
                 }
             }
@@ -799,17 +930,224 @@ fun PlayerScreen(
                 PortraitStudioConsole(
                     uiState = uiState,
                     onUpdateSvpConfig = onUpdateSvpConfig,
-                    onOpenSvpSheet = { showQuickSvpSheet = true },
+                    onOpenSvpSheet = { activePanel = PlayerPanel.SVP_TUNE },
                     onOpenYouTubeVerify = onOpenYouTubeVerify,
                     modifier = consoleModifier
                 )
             }
+
+            // Child 2: Landscape fullscreen settings sidebar. It overlays the live interpolated
+            // frame instead of covering it with a bottom sheet, so the left ~60% stays previewable.
+            val sidebarPanel = activePanel
+            AnimatedVisibility(
+                visible = useLandscapeSidebar && sidebarPanel != null,
+                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(PLAYER_SIDEBAR_WIDTH)
+            ) {
+                if (sidebarPanel != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("landscape_settings_sidebar")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = stringResource(R.string.label_live_settings),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.label_settings_preview_hint),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { activePanel = null },
+                                    modifier = Modifier.testTag("close_settings_sidebar_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.cd_close_settings_sidebar),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                PlayerPanel.entries.forEach { panel ->
+                                    FilterChip(
+                                        selected = sidebarPanel == panel,
+                                        onClick = { activePanel = panel },
+                                        label = {
+                                            Text(
+                                                text = panel.label,
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.onSurface,
+                                            selectedLabelColor = MaterialTheme.colorScheme.surface,
+                                            containerColor = MaterialTheme.colorScheme.surface,
+                                            labelColor = MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        modifier = Modifier.testTag("sidebar_tab_${panel.name.lowercase()}")
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 8.dp)
+                            ) {
+                                when (sidebarPanel) {
+                                    PlayerPanel.SVP_TUNE -> QuickSvpTuneSheet(
+                                        config = config,
+                                        capabilities = uiState.gpuCapabilities,
+                                        onUpdateSvpConfig = onUpdateSvpConfig,
+                                        onUpdatePictureTuning = onUpdatePictureTuning,
+                                        onResetPictureTuning = onResetPictureTuning,
+                                        onSetFullscreenScaleMode = onSetFullscreenScaleMode,
+                                        onUpdateAudioEnhancement = onUpdateAudioEnhancement
+                                    )
+                                    PlayerPanel.AUDIO -> Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 18.dp)
+                                            .padding(bottom = 24.dp)
+                                    ) {
+                                        AudioEqualizerSection(
+                                            config = config.audioEnhancement,
+                                            onUpdateAudioEnhancement = onUpdateAudioEnhancement
+                                        )
+                                    }
+                                    PlayerPanel.CAPTIONS -> SubtitleSyncStyleSheet(
+                                        style = config.subtitleStyle,
+                                        hasExternalSubtitle = uiState.externalSubtitle != null,
+                                        onUpdateSubtitleStyle = onUpdateSubtitleStyle,
+                                        onResetSubtitleStyle = onResetSubtitleStyle
+                                    )
+                                    PlayerPanel.ONLINE_SUBTITLES -> Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .verticalScroll(rememberScrollState())
+                                    ) {
+                                        OnlineSubtitleSheetContent(
+                                            uiState = uiState,
+                                            onSearchTitles = onSearchOnlineSubtitles,
+                                            onSelectMatch = onFetchOnlineSubtitlesForMatch,
+                                            onClearMatchSelection = onClearOnlineSubtitleMatch,
+                                            onLoadOnlineSubtitle = { sub ->
+                                                onLoadOnlineSubtitle(sub) { activePanel = null }
+                                            },
+                                            onLoadSubtitleFromUrl = { url, label ->
+                                                onLoadOnlineSubtitleFromUrl(url, label) {
+                                                    activePanel = null
+                                                }
+                                            }
+                                        )
+                                    }
+                                    PlayerPanel.QUEUE -> UpNextQueueSheet(
+                                        queue = uiState.upNextQueue,
+                                        currentQueueIndex = uiState.currentQueueIndex,
+                                        autoPlayQueue = config.autoPlayQueue,
+                                        onToggleAutoPlayQueue = { enabled ->
+                                            onUpdateSvpConfig { it.copy(autoPlayQueue = enabled) }
+                                        },
+                                        onPlayIndex = { idx ->
+                                            onPlayQueueIndex(idx)
+                                            activePanel = null
+                                        },
+                                        onRemoveIndex = onRemoveFromQueue,
+                                        onClearQueue = onClearQueue,
+                                        onPickLocalPlaylist = {
+                                            activePanel = null
+                                            onPickLocalPlaylist()
+                                        },
+                                        onPlayShowcaseQueue = {
+                                            activePanel = null
+                                            onPlayShowcaseQueue()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Screen-lock Unlock affordance (single tap while locked re-reveals it)
+            AnimatedVisibility(
+                visible = !isPip && media != null && uiState.isControlsLocked && showUnlockButton,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Surface(
+                    onClick = {
+                        showUnlockButton = false
+                        onToggleControlsLock()
+                    },
+                    color = CinemaOverlayGlass,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier.testTag("unlock_controls_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LockOpen,
+                            contentDescription = null,
+                            tint = CinemaSignalAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.btn_unlock_controls),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CinemaOverlayInk,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 
-    if (showQuickSvpSheet && !isPip) {
+    // Portrait / non-fullscreen keep the bottom-sheet presentation; landscape fullscreen uses the sidebar.
+    val sheetPanel = if (useLandscapeSidebar || isPip) null else activePanel
+
+    if (sheetPanel == PlayerPanel.SVP_TUNE) {
         ModalBottomSheet(
-            onDismissRequest = { showQuickSvpSheet = false },
+            onDismissRequest = { activePanel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -819,14 +1157,36 @@ fun PlayerScreen(
                 onUpdateSvpConfig = onUpdateSvpConfig,
                 onUpdatePictureTuning = onUpdatePictureTuning,
                 onResetPictureTuning = onResetPictureTuning,
-                onSetFullscreenScaleMode = onSetFullscreenScaleMode
+                onSetFullscreenScaleMode = onSetFullscreenScaleMode,
+                onUpdateAudioEnhancement = onUpdateAudioEnhancement
             )
         }
     }
 
-    if (showOnlineSubtitleSheet && !isPip) {
+    if (sheetPanel == PlayerPanel.AUDIO) {
         ModalBottomSheet(
-            onDismissRequest = { showOnlineSubtitleSheet = false },
+            onDismissRequest = { activePanel = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                AudioEqualizerSection(
+                    config = config.audioEnhancement,
+                    onUpdateAudioEnhancement = onUpdateAudioEnhancement
+                )
+            }
+        }
+    }
+
+    if (sheetPanel == PlayerPanel.ONLINE_SUBTITLES) {
+        ModalBottomSheet(
+            onDismissRequest = { activePanel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -836,18 +1196,18 @@ fun PlayerScreen(
                 onSelectMatch = onFetchOnlineSubtitlesForMatch,
                 onClearMatchSelection = onClearOnlineSubtitleMatch,
                 onLoadOnlineSubtitle = { sub ->
-                    onLoadOnlineSubtitle(sub) { showOnlineSubtitleSheet = false }
+                    onLoadOnlineSubtitle(sub) { activePanel = null }
                 },
                 onLoadSubtitleFromUrl = { url, label ->
-                    onLoadOnlineSubtitleFromUrl(url, label) { showOnlineSubtitleSheet = false }
+                    onLoadOnlineSubtitleFromUrl(url, label) { activePanel = null }
                 }
             )
         }
     }
 
-    if (showSubtitleSyncSheet && !isPip) {
+    if (sheetPanel == PlayerPanel.CAPTIONS) {
         ModalBottomSheet(
-            onDismissRequest = { showSubtitleSyncSheet = false },
+            onDismissRequest = { activePanel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -860,9 +1220,9 @@ fun PlayerScreen(
         }
     }
 
-    if (showQueueSheet && !isPip) {
+    if (sheetPanel == PlayerPanel.QUEUE) {
         ModalBottomSheet(
-            onDismissRequest = { showQueueSheet = false },
+            onDismissRequest = { activePanel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -875,16 +1235,16 @@ fun PlayerScreen(
                 },
                 onPlayIndex = { idx ->
                     onPlayQueueIndex(idx)
-                    showQueueSheet = false
+                    activePanel = null
                 },
                 onRemoveIndex = onRemoveFromQueue,
                 onClearQueue = onClearQueue,
                 onPickLocalPlaylist = {
-                    showQueueSheet = false
+                    activePanel = null
                     onPickLocalPlaylist()
                 },
                 onPlayShowcaseQueue = {
-                    showQueueSheet = false
+                    activePanel = null
                     onPlayShowcaseQueue()
                 }
             )
@@ -969,7 +1329,12 @@ private fun PlayerControlsOverlay(
     onOpenSubtitleSyncStyle: () -> Unit,
     onLoadOnlineSubtitle: (OnlineSubtitleResult) -> Unit,
     onOpenSvpSheet: () -> Unit,
-    onToggleFullscreen: () -> Unit
+    onToggleFullscreen: () -> Unit,
+    onToggleControlsLock: () -> Unit,
+    onSetLoopMode: (LoopMode) -> Unit,
+    onMarkAbLoopStart: () -> Unit,
+    onMarkAbLoopEnd: () -> Unit,
+    onClearAbLoop: () -> Unit
 ) {
     val media = uiState.currentMedia ?: return
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -977,6 +1342,7 @@ private fun PlayerControlsOverlay(
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var showScaleMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var showLoopMenu by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableFloatStateOf(0f) }
 
@@ -1494,6 +1860,118 @@ private fun PlayerControlsOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Loop mode: Off → Repeat One → A–B Loop
+                    Box {
+                        val loopActive = uiState.loopMode != LoopMode.OFF
+                        Surface(
+                            onClick = { showLoopMenu = true },
+                            color = CinemaOverlayPill,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (loopActive) {
+                                    CinemaSignalAccent.copy(alpha = 0.7f)
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                }
+                            ),
+                            modifier = Modifier.testTag("toggle_loop_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (uiState.loopMode == LoopMode.LOOP_ONE) {
+                                        Icons.Filled.RepeatOne
+                                    } else {
+                                        Icons.Filled.Repeat
+                                    },
+                                    contentDescription = stringResource(R.string.cd_toggle_loop_mode),
+                                    tint = if (loopActive) CinemaSignalAccent else CinemaOverlayInk,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = uiState.loopMode.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CinemaOverlayInk
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showLoopMenu,
+                            onDismissRequest = { showLoopMenu = false }
+                        ) {
+                            LoopMode.entries.forEach { mode ->
+                                val selected = uiState.loopMode == mode
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = mode.label,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        showLoopMenu = false
+                                        onSetLoopMode(mode)
+                                    },
+                                    modifier = Modifier.testTag("loop_menu_${mode.name.lowercase()}")
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.menu_loop_set_a,
+                                            formatTimestamp(uiState.positionMs)
+                                        )
+                                    )
+                                },
+                                onClick = {
+                                    showLoopMenu = false
+                                    onMarkAbLoopStart()
+                                },
+                                modifier = Modifier.testTag("loop_set_a_button")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.menu_loop_set_b,
+                                            formatTimestamp(uiState.positionMs)
+                                        )
+                                    )
+                                },
+                                onClick = {
+                                    showLoopMenu = false
+                                    onMarkAbLoopEnd()
+                                },
+                                modifier = Modifier.testTag("loop_set_b_button")
+                            )
+                            if (uiState.abLoopStartMs != null || uiState.abLoopEndMs != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.menu_loop_clear_ab)) },
+                                    onClick = {
+                                        showLoopMenu = false
+                                        onClearAbLoop()
+                                    },
+                                    modifier = Modifier.testTag("loop_clear_ab_button")
+                                )
+                            }
+                        }
+                    }
+
                     // Fullscreen Display Aspect Mode
                     Box {
                         Surface(
@@ -1583,6 +2061,19 @@ private fun PlayerControlsOverlay(
                         }
                     }
 
+                    if (uiState.isFullscreen) {
+                        IconButton(
+                            onClick = onToggleControlsLock,
+                            modifier = Modifier.testTag("toggle_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = stringResource(R.string.cd_lock_controls),
+                                tint = CinemaOverlayInk
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = onToggleFullscreen,
                         modifier = Modifier.testTag("toggle_fullscreen_button")
@@ -1595,6 +2086,47 @@ private fun PlayerControlsOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AbLoopBadge(
+    startMs: Long?,
+    endMs: Long?,
+    modifier: Modifier = Modifier
+) {
+    val pending = startMs == null || endMs == null
+    Surface(
+        color = CinemaOverlayGlass,
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+        modifier = modifier.testTag("ab_loop_badge")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Repeat,
+                contentDescription = null,
+                tint = CinemaSignalAccent,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = buildString {
+                    append("A ")
+                    append(startMs?.let { formatTimestamp(it) } ?: "--:--")
+                    append("  ")
+                    append("B ")
+                    append(endMs?.let { formatTimestamp(it) } ?: "--:--")
+                    if (pending) append(" · pick both")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = CinemaOverlayInk,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

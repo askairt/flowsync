@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ArtifactMasking
+import com.example.data.AudioEnhancementConfig
 import com.example.data.ComputeBackend
 import com.example.data.GpuCapabilities
 import com.example.data.MotionVectorGrid
@@ -553,7 +554,8 @@ internal fun QuickSvpTuneSheet(
     onUpdateSvpConfig: ((SvpConfig) -> SvpConfig) -> Unit,
     onUpdatePictureTuning: ((PictureTuningConfig) -> PictureTuningConfig) -> Unit,
     onResetPictureTuning: () -> Unit,
-    onSetFullscreenScaleMode: (VideoScaleMode) -> Unit
+    onSetFullscreenScaleMode: (VideoScaleMode) -> Unit,
+    onUpdateAudioEnhancement: ((AudioEnhancementConfig) -> AudioEnhancementConfig) -> Unit
 ) {
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = MaterialTheme.colorScheme.onSurface,
@@ -832,6 +834,13 @@ internal fun QuickSvpTuneSheet(
                 tag = "picture_sharpness_slider"
             )
         }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        AudioEqualizerSection(
+            config = config.audioEnhancement,
+            onUpdateAudioEnhancement = onUpdateAudioEnhancement
+        )
     }
 }
 

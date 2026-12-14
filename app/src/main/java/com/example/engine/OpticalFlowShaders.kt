@@ -1,11 +1,12 @@
 package com.example.engine
 
 /**
- * Upgraded OpenGL ES shaders for FlowSync's SVP-style Multi-Level Pyramid MCFI pipeline.
+ * OpenGL ES shaders for FlowSync's SVP-style MCFI pipeline.
  *
  * Tuned for Qualcomm Adreno & ARM Mali GPUs:
- * - Multi-Level Coarse-to-Fine Image Pyramid (80x45 -> 160x90 -> 320x180) tracks wide fast camera
- *   pans (up to 18% of frame width/height per frame) as well as fine object motion.
+ * - Single-level dense block matching at 160x90 (LDSP/SDSP diamond search, ±16 px radius) with
+ *   parabolic sub-pixel refinement; the radius covers up to 10% of frame width per frame, and
+ *   vectors that need more are flagged low-confidence instead of being truncated.
  * - Uses `highp` FP32 for all UV coordinates and motion vectors to eliminate slow-pan stepping,
  *   paired with `mediump` FP16 for pixel color & luma taps (2x ALU speed on Adreno).
  * - Computes true Bidirectional Flow (Forward prev->curr AND Backward curr->prev) and performs
@@ -77,7 +78,7 @@ object OpticalFlowShaders {
         }
 
         void main() {
-            // 5-tap pre-filtered luma reduces aliasing during coarse pyramid tracking
+            // 5-tap pre-filtered luma reduces aliasing during block matching
             mediump float c  = luma(texture2D(uSourceTex, vTexCoord).rgb);
             mediump float l  = luma(texture2D(uSourceTex, vTexCoord - vec2(uTexelSize.x, 0.0)).rgb);
             mediump float r  = luma(texture2D(uSourceTex, vTexCoord + vec2(uTexelSize.x, 0.0)).rgb);
@@ -97,9 +98,13 @@ object OpticalFlowShaders {
         uniform sampler2D uPrevTex;
         uniform sampler2D uCurrTex;
         uniform sampler2D uFlowTex;
+        uniform sampler2D uCutTex;
 
+        uniform float uCutThreshold;
         uniform float uAlpha;
-        uniform float uMaxFlowUv;
+        // Per-axis flow range: the 160x90 estimation grid has more vertical than horizontal
+        // headroom for the same +/-16 px search radius, so one scalar wasted half of it.
+        uniform highp vec2 uMaxFlowUv;
         uniform float uArtifactMaskStrength;
         uniform float uBlendCurve;
         uniform float uShutterBlur;
@@ -180,8 +185,15 @@ object OpticalFlowShaders {
             // per-pixel cue to fall back to real frames for both the GPU block-match and CPU flows.
             bool gpuSceneCut = flowSample.b < 0.02;
 
+            // Frame-level cut test. A per-pixel confidence test alone leaves the well-textured parts
+            // of a cut frame warped across the cut (half old / half new content = the classic
+            // "shredded" frame), so the GPU path also reads a 1x1 mean |prev-curr| luma probe and
+            // bails out for the WHOLE frame when it spikes.
+            mediump float frameCutMean = texture2D(uCutTex, vec2(0.5, 0.5)).r;
+            bool globalSceneCut = frameCutMean > uCutThreshold;
+
             // Native passthrough or crisp Scene Cut (prevents morphing smear across hard cuts)
-            if (uInterpolationEnabled < 0.5 || uSceneCut > 0.5 || gpuSceneCut) {
+            if (uInterpolationEnabled < 0.5 || uSceneCut > 0.5 || gpuSceneCut || globalSceneCut) {
                 bool usePrev = uAlpha < 0.5;
                 mediump vec3 cutColor = usePrev ? rawPrev : rawCurr;
                 gl_FragColor = vec4(applyPictureGrade(cutColor, uv, usePrev), 1.0);
@@ -193,8 +205,14 @@ object OpticalFlowShaders {
             // jump at exactly uAlpha == 0.5, which shows up as a mid-interval cadence "pop".
             float shapedAlpha = mix(smoothstep(0.0, 1.0, uAlpha), uAlpha, uBlendCurve);
 
-            // Decode high-precision motion vector
+            // Decode high-precision motion vector (per-axis range, same bias/scale as the encoder)
             highp vec2 mv = ((flowSample.rg - uFlowBias) / uFlowScale) * uMaxFlowUv;
+            // A bad tap (NaN/Inf, or an FP16 value outside the encoded range) must never tear the
+            // frame: sanitize and re-clamp into the legal per-axis search window.
+            if (any(notEqual(mv, mv))) {
+                mv = vec2(0.0);
+            }
+            mv = clamp(mv / uMaxFlowUv, vec2(-1.0), vec2(1.0)) * uMaxFlowUv;
             mediump float confidence = flowSample.b;
 
             // Sub-pixel dead-zone only for tiny thermal noise (< 0.25 px at 1080p)
@@ -339,7 +357,7 @@ object OpticalFlowShaders {
         uniform highp vec2 uTexelSize;
         uniform highp float uFlowBias;
         uniform highp float uFlowScale;
-        uniform highp float uMaxFlowUv;
+        uniform highp vec2 uMaxFlowUv;
         varying highp vec2 vTexCoord;
 
         highp vec2 decodeFlow(highp vec2 raw) {
@@ -366,8 +384,13 @@ object OpticalFlowShaders {
             highp vec2 r = decodeFlow(p5.rg);
             highp vec2 u = decodeFlow(p7.rg);
             highp vec2 d = decodeFlow(p1.rg);
+            // Normalize per axis so the divergence keeps the same meaning as before the split
+            // (a fraction of each axis' own search range) instead of quietly rescaling.
+            highp vec2 axisRange = max(uMaxFlowUv, vec2(0.0001));
+            highp vec2 dHoriz = (l - r) / axisRange;
+            highp vec2 dVert = (u - d) / axisRange;
             mediump float diverg = clamp(
-                (length(l - r) + length(u - d)) / max(uMaxFlowUv * 0.25, 0.0001), 0.0, 1.0);
+                (length(dHoriz) + length(dVert)) / 0.25, 0.0, 1.0);
 
             vec4 tmp;
             tmp = min(p1, p2); p2 = max(p1, p2); p1 = tmp;
@@ -420,7 +443,10 @@ object OpticalFlowShaders {
         uniform highp vec2 uTexel;
         uniform highp float uRadius;
         uniform highp float uStaticBias;
-        uniform highp float uMaxFlowUv;
+        // Per-axis encoded range: (16/160, 16/90) on the 160x90 grid
+        uniform highp vec2 uMaxFlowUv;
+        uniform highp float uFlowBias;
+        uniform highp float uFlowScale;
         varying highp vec2 vTexCoord;
 
         mediump float sadAt(highp vec2 uv, highp vec2 offsetPx) {
@@ -496,10 +522,40 @@ object OpticalFlowShaders {
             highp vec2 bestRefined = bestSub + sub2;
 
             highp vec2 mvUv = bestRefined * uTexel;
-            highp vec2 normMv = clamp(mvUv / uMaxFlowUv, vec2(-1.0), vec2(1.0));
+            highp vec2 normRaw = mvUv / max(uMaxFlowUv, vec2(0.0001));
+            // The flow texture can only carry +/-uMaxFlowUv per axis. A vector that needs more gets
+            // truncated by the clamp below, and warping with that truncated length is exactly what
+            // produces the sliding double-image on fast pans. Check each axis against its own
+            // limit and drop the confidence so the present pass falls back to a real frame.
+            mediump vec2 over = step(vec2(1.0), abs(normRaw));
+            mediump float clipped = max(over.x, over.y);
+            highp vec2 normMv = clamp(normRaw, vec2(-1.0), vec2(1.0));
             mediump float normErr = max(0.0, bestErr) / 16.0;
             mediump float conf = clamp(1.0 - normErr * 3.5, 0.0, 1.0);
-            gl_FragColor = vec4(normMv * 0.5 + 0.5, conf, 0.5);
+            conf *= (1.0 - clipped);
+            // uFlowBias/uFlowScale select the storage format: 0.5/0.5 for RGBA8, 0.0/1.0 for RGBA16F.
+            gl_FragColor = vec4(normMv * uFlowScale + uFlowBias, conf, 0.5);
+        }
+    """
+
+    // Pass C: 1x1 frame-level cut probe. Averages |prev - curr| luma over a 16-tap stratified grid
+    // of the packed luma texture (R = prev, G = curr) so the present pass can reject interpolation
+    // for the whole frame across a hard cut. One 1x1 draw + one texture fetch per output pixel.
+    const val CUT_MEAN_FS = """
+        precision highp float;
+        uniform sampler2D uLuma;
+        varying highp vec2 vTexCoord;
+        void main() {
+            mediump float acc = 0.0;
+            for (int j = 0; j < 4; j++) {
+                for (int i = 0; i < 4; i++) {
+                    highp vec2 p = (vec2(float(i), float(j)) + 0.5) / 4.0;
+                    vec4 s = texture2D(uLuma, p);
+                    acc += abs(s.r - s.g);
+                }
+            }
+            mediump float mean = acc / 16.0;
+            gl_FragColor = vec4(mean, mean, mean, 1.0);
         }
     """
 }

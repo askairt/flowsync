@@ -1,9 +1,13 @@
 package com.example
 
 import androidx.media3.common.MimeTypes
+import com.example.data.AbLoopBounds
+import com.example.data.AudioEnhancementConfig
+import com.example.data.AudioPreset
 import com.example.data.BenchmarkGridResult
 import com.example.data.ComputeBackend
 import com.example.data.GpuCapabilities
+import com.example.data.LoopMode
 import com.example.data.MotionVectorGrid
 import com.example.data.PictureTuningConfig
 import com.example.data.StreamSourceType
@@ -639,5 +643,201 @@ class FlowSyncCoreUnitTest {
         assertFalse(PictureTuningConfig(saturation = 0.85f).isNeutral)
         assertFalse(PictureTuningConfig(warmth = 0.25f).isNeutral)
         assertFalse(PictureTuningConfig(sharpness = 0.40f).isNeutral)
+    }
+
+    @Test
+    fun cyclesLoopModesAndRestoresPersistedNames() {
+        assertEquals(LoopMode.LOOP_ONE, LoopMode.OFF.next())
+        assertEquals(LoopMode.AB_LOOP, LoopMode.LOOP_ONE.next())
+        assertEquals(LoopMode.OFF, LoopMode.AB_LOOP.next())
+
+        assertFalse(LoopMode.OFF.isLooping)
+        assertTrue(LoopMode.LOOP_ONE.isLooping)
+        assertTrue(LoopMode.AB_LOOP.isLooping)
+
+        assertEquals(LoopMode.LOOP_ONE, LoopMode.fromPersistedName("LOOP_ONE"))
+        assertEquals(LoopMode.AB_LOOP, LoopMode.fromPersistedName("AB_LOOP"))
+        assertEquals(LoopMode.OFF, LoopMode.fromPersistedName(null))
+        assertEquals(LoopMode.OFF, LoopMode.fromPersistedName("BOGUS"))
+    }
+
+    @Test
+    fun computesAbLoopPointsAndWrapTargets() {
+        val bounds = AbLoopBounds()
+            .withStart(10_000L, 120_000L)
+            .withEnd(25_000L, 120_000L)
+        assertTrue(bounds.isComplete)
+        assertEquals(10_000L, bounds.startMs)
+        assertEquals(25_000L, bounds.endMs)
+        assertEquals(15_000L, bounds.spanMs)
+
+        // B must land at least MIN_SPAN_MS after A; a too-short region is dropped
+        val tooTight = AbLoopBounds()
+            .withStart(10_000L, 120_000L)
+            .withEnd(10_200L, 120_000L)
+        assertFalse(tooTight.isComplete)
+        assertNull(tooTight.endMs)
+
+        // Bounds clamp into the media duration
+        val clamped = AbLoopBounds(-500L, 999_000L).sanitized(60_000L)
+        assertEquals(0L, clamped.startMs)
+        assertEquals(60_000L, clamped.endMs)
+
+        // Re-anchoring A drops a B that is no longer ahead of it
+        val reanchored = AbLoopBounds(10_000L, 20_000L).withStart(40_000L, 120_000L)
+        assertEquals(40_000L, reanchored.startMs)
+        assertNull(reanchored.endMs)
+    }
+
+    @Test
+    fun seeksBackOnlyWhenAbLoopIsArmedAndReached() {
+        // Off / Repeat One never seek
+        assertNull(AbLoopBounds.seekTarget(LoopMode.OFF, 10_000L, 20_000L, 25_000L, 60_000L))
+        assertNull(AbLoopBounds.seekTarget(LoopMode.LOOP_ONE, 10_000L, 20_000L, 25_000L, 60_000L))
+
+        // Inside the region nothing happens, at/past B we jump back to A
+        assertNull(AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, 20_000L, 19_999L, 60_000L))
+        assertEquals(
+            10_000L,
+            AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, 20_000L, 20_000L, 60_000L)
+        )
+        assertEquals(
+            10_000L,
+            AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, 20_000L, 20_400L, 60_000L)
+        )
+
+        // Incomplete region (only A set) must not trigger
+        assertNull(AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, null, 40_000L, 60_000L))
+
+        // B beyond the duration clamps to the end before comparing
+        assertNull(AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, 90_000L, 59_000L, 60_000L))
+        assertEquals(
+            10_000L,
+            AbLoopBounds.seekTarget(LoopMode.AB_LOOP, 10_000L, 90_000L, 61_000L, 60_000L)
+        )
+    }
+
+    @Test
+    fun appliesAudioEnhancementPresetsAndClampsLevels() {
+        val defaultConfig = AudioEnhancementConfig()
+        assertFalse(defaultConfig.enabled)
+        assertTrue(defaultConfig.isNeutral)
+        assertEquals(AudioEnhancementConfig.BAND_COUNT, defaultConfig.normalizedBandLevels().size)
+
+        val cinema = AudioEnhancementConfig.fromPreset(AudioPreset.CINEMA)
+        assertTrue(cinema.enabled)
+        assertEquals(AudioPreset.CINEMA, cinema.preset)
+        assertEquals(AudioPreset.CINEMA.bandLevelsMb, cinema.normalizedBandLevels())
+        assertFalse(cinema.isNeutral)
+
+        val night = AudioEnhancementConfig.fromPreset(AudioPreset.NIGHT_MODE)
+        assertTrue(night.loudnessGainMb > 0)
+        assertEquals(AudioPreset.NIGHT_MODE, night.preset)
+
+        // Bands clamp to +/-1500 mB and are padded to 5 entries
+        val clamped = AudioEnhancementConfig(bandLevelsMb = listOf(9_000, -9_000, 0)).sanitized()
+        assertEquals(AudioEnhancementConfig.BAND_COUNT, clamped.normalizedBandLevels().size)
+        assertEquals(AudioEnhancementConfig.MAX_BAND_MB, clamped.normalizedBandLevels()[0])
+        assertEquals(AudioEnhancementConfig.MIN_BAND_MB, clamped.normalizedBandLevels()[1])
+        assertEquals(0, clamped.normalizedBandLevels()[4])
+
+        val extraClamped = AudioEnhancementConfig(bassBoostStrength = 5_000, loudnessGainMb = -400)
+            .sanitized()
+        assertEquals(AudioEnhancementConfig.MAX_BASS_STRENGTH, extraClamped.bassBoostStrength)
+        assertEquals(0, extraClamped.loudnessGainMb)
+
+        // Dragging a band switches the preset to CUSTOM and keeps the drawn curve
+        val custom = AudioEnhancementConfig()
+            .withPreset(AudioPreset.CINEMA, enable = true)
+            .withBandLevel(2, 250)
+        assertEquals(AudioPreset.CUSTOM, custom.preset)
+        assertEquals(250, custom.normalizedBandLevels()[2])
+        assertEquals(2, custom.normalizedBandLevels().indexOf(250))
+
+        // Reset keeps the enabled flag but flattens the curve
+        val reset = custom.reset()
+        assertTrue(reset.enabled)
+        assertTrue(reset.isNeutral)
+    }
+
+    @Test
+    fun roundTripsAudioEnhancementPersistenceEncoding() {
+        val original = AudioEnhancementConfig(
+            enabled = true,
+            preset = AudioPreset.NIGHT_MODE,
+            bandLevelsMb = listOf(120, -80, 300, 240, -200),
+            bassBoostStrength = 220,
+            loudnessGainMb = 480
+        )
+        val decoded = AudioEnhancementConfig.decode(original.encode())
+        assertTrue(decoded != null)
+        assertEquals(original.preset, decoded?.preset)
+        assertEquals(original.normalizedBandLevels(), decoded?.normalizedBandLevels())
+        assertEquals(original.bassBoostStrength, decoded?.bassBoostStrength)
+        assertEquals(original.loudnessGainMb, decoded?.loudnessGainMb)
+        assertEquals(true, decoded?.enabled)
+
+        assertNull(AudioEnhancementConfig.decode(null))
+        assertNull(AudioEnhancementConfig.decode(""))
+        assertNull(AudioEnhancementConfig.decode("nonsense"))
+        assertNull(AudioEnhancementConfig.decode("1|CINEMA|1,2,3|100|100"))
+
+        // Unknown preset names degrade gracefully to FLAT instead of failing the whole config
+        val fallback = AudioEnhancementConfig.decode("1|UNKNOWN_PRESET|0,0,0,0,0|0|0")
+        assertEquals(AudioPreset.FLAT, fallback?.preset)
+        assertTrue(fallback?.enabled == true)
+    }
+
+    @Test
+    fun derivesPerAxisFlowRangeFromSearchRadius() {
+        // Horizontal headroom is BM_RADIUS / BM_W, vertical is BM_RADIUS / BM_H; the whole point of
+        // the vec2 range is that vertical gets its full radius instead of the horizontal scalar.
+        assertEquals(16f / 160f, SvpGlRenderer.GPU_MAX_FLOW_U, 1e-6f)
+        assertEquals(16f / 90f, SvpGlRenderer.GPU_MAX_FLOW_V, 1e-6f)
+        assertTrue(
+            "Vertical range must exceed horizontal on a 160x90 grid",
+            SvpGlRenderer.GPU_MAX_FLOW_V > SvpGlRenderer.GPU_MAX_FLOW_U
+        )
+        assertEquals(16f, SvpGlRenderer.GPU_MAX_FLOW_U * SvpGlRenderer.BMW, 1e-3f)
+        assertEquals(16f, SvpGlRenderer.GPU_MAX_FLOW_V * SvpGlRenderer.BMH, 1e-3f)
+
+        // 8-bit vs FP16 storage contract
+        assertEquals(0.5f to 0.5f, SvpGlRenderer.flowBiasScale(fp16 = false))
+        assertEquals(0f to 1f, SvpGlRenderer.flowBiasScale(fp16 = true))
+    }
+
+    @Test
+    fun roundTripsPerAxisFlowEncodingInBothStorageFormats() {
+        listOf(true, false).forEach { fp16 ->
+            val maxU = SvpGlRenderer.GPU_MAX_FLOW_U
+            val maxV = SvpGlRenderer.GPU_MAX_FLOW_V
+
+            // Full-scale positive and negative vectors survive encode -> decode
+            assertEquals(0f, SvpGlRenderer.decodeFlowAxis(SvpGlRenderer.encodeFlowAxis(0f, maxU, fp16), maxU, fp16), 1e-4f)
+            assertEquals(maxU, SvpGlRenderer.decodeFlowAxis(SvpGlRenderer.encodeFlowAxis(maxU, maxU, fp16), maxU, fp16), 1e-4f)
+            assertEquals(-maxV, SvpGlRenderer.decodeFlowAxis(SvpGlRenderer.encodeFlowAxis(-maxV, maxV, fp16), maxV, fp16), 1e-4f)
+
+            // A mid-range vector decodes back to itself (FP16 has far less quantization error)
+            val midU = 0.037f
+            val decodedU = SvpGlRenderer.decodeFlowAxis(SvpGlRenderer.encodeFlowAxis(midU, maxU, fp16), maxU, fp16)
+            assertEquals(midU, decodedU, if (fp16) 1e-4f else 1e-3f)
+
+            // Values beyond the axis range saturate to exactly the range, never past it
+            assertEquals(maxV, SvpGlRenderer.decodeFlowAxis(SvpGlRenderer.encodeFlowAxis(maxV * 3f, maxV, fp16), maxV, fp16), 1e-4f)
+        }
+
+        // Encoders store a normalized ratio, so FP16 keeps the exact value while RGBA8 has to
+        // place it into the 0.5-biased byte range (0.25 = a quarter of the code space).
+        assertEquals(-0.5f, SvpGlRenderer.encodeFlowAxis(-0.05f, SvpGlRenderer.GPU_MAX_FLOW_U, fp16 = true), 1e-6f)
+        assertEquals(0.25f, SvpGlRenderer.encodeFlowAxis(-0.05f, SvpGlRenderer.GPU_MAX_FLOW_U, fp16 = false), 1e-6f)
+        assertEquals(-0.05f, SvpGlRenderer.decodeFlowAxis(-0.5f, SvpGlRenderer.GPU_MAX_FLOW_U, fp16 = true), 1e-6f)
+    }
+
+    @Test
+    fun keepsScreenLockOnlyWhileFullscreen() {
+        assertTrue(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = true, isFullscreen = true))
+        assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = true, isFullscreen = false))
+        assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = false, isFullscreen = true))
+        assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = false, isFullscreen = false))
     }
 }

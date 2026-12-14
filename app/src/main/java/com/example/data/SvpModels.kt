@@ -51,9 +51,9 @@ enum class ComputeBackend(val label: String, val shortLabel: String, val descrip
         "Profiles your GPU at startup. Uses GLES 3.0 optical flow on Adreno/Mali GPUs, or multi-core CPU block matching otherwise."
     ),
     GPU_GLES3_ADRENO(
-        "GPU (Adreno / GLES 3.0 Pyramid)",
+        "GPU (Dense Block Matching)",
         "GPU",
-        "Runs a 3-level coarse-to-fine bidirectional optical flow pyramid (80×45 → 320×180, RGBA16F FP16) with single-sided occlusion fill."
+        "Runs a single-level dense diamond-search block matcher at 160×90 (±16 px, parabolic sub-pixel) with a 3×3 median/divergence pass and a frame-level scene-cut probe, storing RGBA8 flow."
     ),
     CPU_MULTICORE(
         "CPU (Multi-Core)",
@@ -225,6 +225,240 @@ data class BenchmarkSummary(
     val completedAtMs: Long = System.currentTimeMillis()
 )
 
+enum class LoopMode(val label: String, val shortLabel: String, val description: String) {
+    OFF(
+        label = "Loop Off",
+        shortLabel = "OFF",
+        description = "Plays the current video through once and then advances the Up Next queue."
+    ),
+    LOOP_ONE(
+        label = "Repeat One",
+        shortLabel = "1×",
+        description = "Restarts this video seamlessly when it ends (ExoPlayer REPEAT_MODE_ONE)."
+    ),
+    AB_LOOP(
+        label = "A–B Loop",
+        shortLabel = "A–B",
+        description = "Repeats only the section between point A and point B."
+    );
+
+    val isLooping: Boolean
+        get() = this != OFF
+
+    fun next(): LoopMode = when (this) {
+        OFF -> LOOP_ONE
+        LOOP_ONE -> AB_LOOP
+        AB_LOOP -> OFF
+    }
+
+    companion object {
+        fun fromPersistedName(name: String?): LoopMode =
+            entries.find { it.name == name } ?: OFF
+    }
+}
+
+/**
+ * Immutable A–B loop region. Bounds are stored independently so the user can set A first and B
+ * later; the region only becomes active once both points are valid and far enough apart.
+ */
+data class AbLoopBounds(
+    val startMs: Long? = null,
+    val endMs: Long? = null
+) {
+    val hasStart: Boolean
+        get() = startMs != null
+
+    val isComplete: Boolean
+        get() {
+            val a = startMs ?: return false
+            val b = endMs ?: return false
+            return b - a >= MIN_SPAN_MS
+        }
+
+    val spanMs: Long
+        get() = if (isComplete) (endMs!! - startMs!!) else 0L
+
+    /** Clamps both points into `0..durationMs` and drops B when it no longer forms a usable span. */
+    fun sanitized(durationMs: Long): AbLoopBounds {
+        val upper = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+        val a = startMs?.coerceIn(0L, upper)
+        val b = endMs?.coerceIn(0L, upper)
+        return when {
+            a == null -> AbLoopBounds(null, null)
+            b == null || b - a < MIN_SPAN_MS -> AbLoopBounds(a, null)
+            else -> AbLoopBounds(a, b)
+        }
+    }
+
+    /** Marks point A at [positionMs]; clears an existing B that would sit before the new A. */
+    fun withStart(positionMs: Long, durationMs: Long): AbLoopBounds {
+        val a = positionMs.coerceAtLeast(0L)
+        val keepB = endMs?.takeIf { it - a >= MIN_SPAN_MS }
+        return AbLoopBounds(a, keepB).sanitized(durationMs)
+    }
+
+    /** Marks point B at [positionMs]; keeps the existing A when it still forms a usable span. */
+    fun withEnd(positionMs: Long, durationMs: Long): AbLoopBounds {
+        val b = positionMs.coerceAtLeast(0L)
+        val keepA = startMs?.takeIf { b - it >= MIN_SPAN_MS }
+        return AbLoopBounds(keepA, b).sanitized(durationMs)
+    }
+
+    fun cleared(): AbLoopBounds = AbLoopBounds(null, null)
+
+    fun shouldWrapBack(positionMs: Long): Boolean = isComplete && positionMs >= endMs!!
+
+    fun wrapTargetMs(): Long? = if (isComplete) startMs else null
+
+    companion object {
+        const val MIN_SPAN_MS = 500L
+
+        /**
+         * Pure A–B loop trigger used by the playback position ticker (and unit tests):
+         * returns the seek target when playback has reached/passed point B, otherwise null.
+         */
+        fun seekTarget(
+            loopMode: LoopMode,
+            startMs: Long?,
+            endMs: Long?,
+            positionMs: Long,
+            durationMs: Long
+        ): Long? {
+            if (loopMode != LoopMode.AB_LOOP) return null
+            val bounds = AbLoopBounds(startMs, endMs).sanitized(durationMs)
+            return if (bounds.shouldWrapBack(positionMs)) bounds.wrapTargetMs() else null
+        }
+    }
+}
+
+enum class AudioPreset(
+    val label: String,
+    val bandLevelsMb: List<Int>,
+    val bassBoostStrength: Int,
+    val loudnessGainMb: Int
+) {
+    FLAT("Flat", listOf(0, 0, 0, 0, 0), 0, 0),
+    CINEMA("Cinema", listOf(300, 180, 0, 160, 260), 320, 200),
+    VOCAL_BOOST("Vocal", listOf(-150, 60, 420, 300, 90), 0, 160),
+    BASS_BOOST("Bass", listOf(520, 380, 40, -80, -140), 700, 240),
+    NIGHT_MODE("Night", listOf(-170, -60, 240, 200, -220), 120, 560),
+    CUSTOM("Custom", listOf(0, 0, 0, 0, 0), 0, 0);
+
+    companion object {
+        fun fromPersistedName(name: String?): AudioPreset =
+            entries.find { it.name == name } ?: FLAT
+    }
+}
+
+/**
+ * Equalizer / bass boost / loudness configuration applied to ExoPlayer's audio session.
+ * All levels are in millibels (mB), matching `android.media.audiofx.Equalizer`.
+ */
+data class AudioEnhancementConfig(
+    val enabled: Boolean = false,
+    val preset: AudioPreset = AudioPreset.FLAT,
+    val bandLevelsMb: List<Int> = AudioPreset.FLAT.bandLevelsMb,
+    val bassBoostStrength: Int = AudioPreset.FLAT.bassBoostStrength,
+    val loudnessGainMb: Int = AudioPreset.FLAT.loudnessGainMb
+) {
+    val isNeutral: Boolean
+        get() = normalizedBandLevels().all { it == 0 } && bassBoostStrength == 0 && loudnessGainMb == 0
+
+    /** Exactly [BAND_COUNT] entries clamped into the Equalizer mB range. */
+    fun normalizedBandLevels(): List<Int> {
+        val clamped = bandLevelsMb.map { it.coerceIn(MIN_BAND_MB, MAX_BAND_MB) }
+        return when {
+            clamped.size == BAND_COUNT -> clamped
+            clamped.size > BAND_COUNT -> clamped.take(BAND_COUNT)
+            else -> clamped + List(BAND_COUNT - clamped.size) { 0 }
+        }
+    }
+
+    fun sanitized(): AudioEnhancementConfig = copy(
+        bandLevelsMb = normalizedBandLevels(),
+        bassBoostStrength = bassBoostStrength.coerceIn(0, MAX_BASS_STRENGTH),
+        loudnessGainMb = loudnessGainMb.coerceIn(0, MAX_LOUDNESS_GAIN_MB)
+    )
+
+    /** Applies a preset's curve; [AudioPreset.CUSTOM] keeps the current user-drawn curve. */
+    fun withPreset(next: AudioPreset, enable: Boolean = enabled): AudioEnhancementConfig {
+        if (next == AudioPreset.CUSTOM) return copy(preset = next, enabled = enable)
+        return copy(
+            enabled = enable,
+            preset = next,
+            bandLevelsMb = next.bandLevelsMb,
+            bassBoostStrength = next.bassBoostStrength,
+            loudnessGainMb = next.loudnessGainMb
+        ).sanitized()
+    }
+
+    /** Dragging one band implicitly switches the preset chip to CUSTOM. */
+    fun withBandLevel(index: Int, levelMb: Int): AudioEnhancementConfig {
+        if (index !in 0 until BAND_COUNT) return this
+        val bands = normalizedBandLevels().toMutableList()
+        bands[index] = levelMb.coerceIn(MIN_BAND_MB, MAX_BAND_MB)
+        return copy(preset = AudioPreset.CUSTOM, bandLevelsMb = bands)
+    }
+
+    fun withBassBoost(strength: Int): AudioEnhancementConfig = copy(
+        preset = AudioPreset.CUSTOM,
+        bassBoostStrength = strength.coerceIn(0, MAX_BASS_STRENGTH)
+    )
+
+    fun withLoudnessGain(gainMb: Int): AudioEnhancementConfig = copy(
+        preset = AudioPreset.CUSTOM,
+        loudnessGainMb = gainMb.coerceIn(0, MAX_LOUDNESS_GAIN_MB)
+    )
+
+    /** Flat, disabled baseline. */
+    fun reset(): AudioEnhancementConfig = AudioEnhancementConfig(enabled = enabled)
+
+    /** Compact persistence form: `enabled|PRESET|b0,b1,b2,b3,b4|bass|gain`. */
+    fun encode(): String {
+        val clean = sanitized()
+        return listOf(
+            if (clean.enabled) "1" else "0",
+            clean.preset.name,
+            clean.normalizedBandLevels().joinToString(","),
+            clean.bassBoostStrength.toString(),
+            clean.loudnessGainMb.toString()
+        ).joinToString("|")
+    }
+
+    companion object {
+        const val BAND_COUNT = 5
+        const val MIN_BAND_MB = -1500
+        const val MAX_BAND_MB = 1500
+        const val MAX_BASS_STRENGTH = 1000
+        const val MAX_LOUDNESS_GAIN_MB = 1000
+
+        private val BAND_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+
+        fun bandLabel(index: Int): String = BAND_LABELS.getOrElse(index) { "Band ${index + 1}" }
+
+        fun fromPreset(preset: AudioPreset, enable: Boolean = true): AudioEnhancementConfig =
+            AudioEnhancementConfig(enabled = enable).withPreset(preset, enable = enable)
+
+        /** Parses [encode] output; returns null for blank/corrupt input so callers can fall back. */
+        fun decode(raw: String?): AudioEnhancementConfig? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split('|')
+            if (parts.size != 5) return null
+            val bands = parts[2].split(',').mapNotNull { it.trim().toIntOrNull() }
+            if (bands.size != BAND_COUNT) return null
+            val bass = parts[3].trim().toIntOrNull() ?: return null
+            val gain = parts[4].trim().toIntOrNull() ?: return null
+            return AudioEnhancementConfig(
+                enabled = parts[0].trim() == "1",
+                preset = AudioPreset.fromPersistedName(parts[1].trim()),
+                bandLevelsMb = bands,
+                bassBoostStrength = bass,
+                loudnessGainMb = gain
+            ).sanitized()
+        }
+    }
+}
+
 data class SvpConfig(
     val targetFpsMode: TargetFpsMode = TargetFpsMode.MATCH_DISPLAY,
     val computeBackend: ComputeBackend = ComputeBackend.AUTO_HYBRID,
@@ -243,7 +477,8 @@ data class SvpConfig(
     val backgroundAudioEnabled: Boolean = true,
     val autoPlayQueue: Boolean = true,
     val pictureTuning: PictureTuningConfig = PictureTuningConfig(),
-    val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig()
+    val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
+    val audioEnhancement: AudioEnhancementConfig = AudioEnhancementConfig()
 )
 
 data class GpuCapabilities(

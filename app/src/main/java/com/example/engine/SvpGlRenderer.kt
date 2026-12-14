@@ -38,13 +38,18 @@ import kotlin.math.max
 /**
  * Real-time SVP-style OpenGL ES Motion-Compensated Frame Interpolation Renderer.
  *
- * Upgraded GPU Pyramid Pipeline:
+ * GPU flow pipeline (single-level, deliberately NOT a pyramid):
  *   1. Captures hardware-decoded ExoPlayer frames via SurfaceTexture (OES).
- *   2. Builds a 3-level Luma + Spatial Gradient pyramid (80x45 -> 160x90 -> 320x180).
- *   3. Computes Coarse-to-Fine Bidirectional Optical Flow (Forward prev->curr + Backward curr->prev)
- *      in native GLES 3.0 `RGBA16F` half-float precision (with `RGBA8` fallback).
- *   4. Fuses forward/backward vectors with zero-stall GPU scene-cut detection and occlusion balance.
- *   5. Warps frames bidirectionally at full display resolution with SVP Single-Sided Occlusion Fill.
+ *   2. Packs prev/curr luma into one 160x90 RGBA8 texture (R = prev, G = curr).
+ *   3. Dense block matching at 160x90 — LDSP/SDSP diamond search, radius +/-16 px, 2x parabolic
+ *      sub-pixel refinement — storing forward flow as RGBA8 (bias 0.5 / scale 0.5).
+ *   4. Component-wise 3x3 median + divergence pass (outlier rejection, occlusion signal in .a).
+ *   5. 1x1 frame-level cut probe (mean |prev-curr| luma) so hard cuts never morph.
+ *   6. Warps both frames at full display resolution with per-pixel confidence / warp-error gates.
+ *
+ * The earlier 3-level FP16 bidirectional pyramid was removed: its fusion shredded the warp on
+ * real Mali/Adreno devices, and the single-level RGBA8 matcher matches the always-clean CPU
+ * estimator. Any "PYR" badge text left in the UI was stale marketing copy, not a live code path.
  */
 class SvpGlRenderer(
     private val displayRefreshRates: List<Float>,
@@ -59,11 +64,41 @@ class SvpGlRenderer(
     companion object {
         private const val TAG = "SvpGlRenderer"
         // Single-level dense block-matching flow (direct GPU port of CpuMotionEstimator).
-        private const val BM_W = 160
-        private const val BM_H = 90
+        internal const val BM_W = 160
+        internal const val BM_H = 90
         private const val BM_RADIUS = 16f
         private const val BM_STATIC_BIAS = 0.12f
-        private const val GPU_MAX_FLOW_UV = 0.08f
+
+        // Per-axis flow headroom derived from the search radius instead of a magic scalar.
+        // A single value had to be the *smaller* of 16/160 = 0.100 UV (horizontal) and
+        // 16/90 = 0.178 UV (vertical), so it either wasted vertical range or truncated fast pans.
+        internal const val GPU_MAX_FLOW_U = BM_RADIUS / BM_W
+        internal const val GPU_MAX_FLOW_V = BM_RADIUS / BM_H
+        internal const val BMW = BM_W
+        internal const val BMH = BM_H
+        internal const val BMR = BM_RADIUS
+
+        /** Bias/scale pair written into the flow texture: RGBA8 stores 0.5/0.5, RGBA16F 0/1. */
+        internal fun flowBiasScale(fp16: Boolean): Pair<Float, Float> =
+            if (fp16) 0f to 1f else 0.5f to 0.5f
+
+        /** Mirrors BLOCK_MATCH_FS' encoder: value is clipped to +/-1 of the (per-axis) range. */
+        internal fun encodeFlowAxis(mvUv: Float, axisMax: Float, fp16: Boolean): Float {
+            val biasScale = flowBiasScale(fp16)
+            val norm = (mvUv / axisMax).coerceIn(-1f, 1f)
+            return norm * biasScale.second + biasScale.first
+        }
+
+        /** Mirrors MCFI_WARP_PRESENT_FS' decoder. */
+        internal fun decodeFlowAxis(encoded: Float, axisMax: Float, fp16: Boolean): Float {
+            val biasScale = flowBiasScale(fp16)
+            return ((encoded - biasScale.first) / biasScale.second) * axisMax
+        }
+
+        // Frame-level cut probe threshold on mean |prev - curr| luma (see CUT_MEAN_FS), scaled by
+        // the user's Scene Cut Detection slider (0.28 = default = 0.14).
+        private const val BASE_CUT_MEAN_THRESHOLD = 0.14f
+        private const val DEFAULT_SCENE_CUT_THRESHOLD = 0.28f
 
         private const val CPU_LUMA_W = 128
         private const val CPU_LUMA_H = 72
@@ -205,6 +240,9 @@ class SvpGlRenderer(
     private var flowMedianTex = 0
     private var bmLumaFbo = 0
     private var bmLumaTex = 0
+    private var cutMeanFbo = 0
+    private var cutMeanTex = 0
+    private var progCutMean = 0
 
     // CPU motion estimation textures & buffers
     private var cpuLumaFbo = 0
@@ -341,13 +379,15 @@ class SvpGlRenderer(
         val linked = isProgramLinked(progLumaPack) &&
             isProgramLinked(progBlockMatch) &&
             isProgramLinked(progFlowMedian) &&
+            isProgramLinked(progCutMean) &&
             isProgramLinked(progMcfiPresent)
         gpuFlowHealthy = linked
         if (!linked) {
             Log.e(TAG, "GPU optical-flow shaders failed to link; falling back to CPU optical flow")
         }
+        val flowFormat = if (useFp16Flow) "RGBA16F" else "RGBA8"
         val suffix = if (linked) {
-            " | GPU flow: OK (block-match RGBA8)"
+            " | GPU flow: OK (block-match $flowFormat)"
         } else {
             " | GPU flow: SHADER LINK FAILED — using CPU fallback"
         }
@@ -381,6 +421,9 @@ class SvpGlRenderer(
         flowMedianTex = 0
         bmLumaFbo = 0
         bmLumaTex = 0
+        cutMeanFbo = 0
+        cutMeanTex = 0
+        progCutMean = 0
         cpuLumaFbo = 0
         cpuLumaTex = 0
         cpuFlowTex = 0
@@ -506,10 +549,10 @@ class SvpGlRenderer(
 
             val backendLabel = if (useGpuFlow) {
                 when {
-                    detectedCapabilities.isAdreno && useFp16Flow -> "ADRENO • PYR FP16"
-                    useFp16Flow -> "GPU • PYR FP16"
-                    detectedCapabilities.isAdreno -> "ADRENO • PYR 8B"
-                    else -> "GPU • PYR 8B"
+                    detectedCapabilities.isAdreno && useFp16Flow -> "ADRENO • BM16 FP16"
+                    useFp16Flow -> "GPU • BM16 FP16"
+                    detectedCapabilities.isAdreno -> "ADRENO • BM16 8B"
+                    else -> "GPU • BM16 8B"
                 }
             } else {
                 "CPU • ${cfg.cpuThreads}T"
@@ -585,11 +628,16 @@ class SvpGlRenderer(
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
                 GLES20.glViewport(0, 0, BM_W, BM_H)
-                drawBlockMatchPass(bmLumaTex)
+                drawBlockMatchPass(bmLumaTex, useFp16Flow)
 
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
                 GLES20.glViewport(0, 0, BM_W, BM_H)
                 drawFlowMedianPass()
+
+                // 1x1 frame-level cut probe (mean |prev-curr| luma) consumed by the present pass
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cutMeanFbo)
+                GLES20.glViewport(0, 0, 1, 1)
+                drawCutMeanPass(bmLumaTex)
 
                 sceneCutDetected = isLargeJump
                 val flowCostMs = (System.nanoTime() - flowStartNs) / 1_000_000f
@@ -661,19 +709,20 @@ class SvpGlRenderer(
         } else {
             false
         }
-        // The FP16 flow path was producing shredded output on real Mali/Adreno devices. The
-        // always-clean CPU path uses 8-bit RGBA8 vectors and its precision is ample, so the GPU
-        // path is pinned to RGBA8 too.
-        useFp16Flow = false
+        // RGBA16F flow removes the 8-bit quantization of the motion vectors (and the +/-1 clamp
+        // around a 0.5 bias), but only where the driver can actually render to a half-float FBO.
+        // probeFp16ColorBufferSupport() already checks the extension *and* does a real render +
+        // readback, so unsupported / emulator drivers keep the RGBA8 fallback.
+        useFp16Flow = fp16Supported && !isSoftware
         val cpuCores = Runtime.getRuntime().availableProcessors()
 
         val recommended = if (isSoftware) ComputeBackend.CPU_MULTICORE else ComputeBackend.GPU_GLES3_ADRENO
         val fp16Tag = if (useFp16Flow) "RGBA16F FP16" else "RGBA8"
         val note = when {
-            isAdreno -> "${adrenoModel ?: "Qualcomm Adreno"} detected — 3-level Bidirectional Optical Flow Pyramid ($fp16Tag) active for silky 60–${maxDisplayHz.toInt()} FPS."
-            isMali -> "ARM Mali GPU detected — 3-level Bidirectional Optical Flow Pyramid ($fp16Tag) & occlusion fill active."
+            isAdreno -> "${adrenoModel ?: "Qualcomm Adreno"} detected — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) active for silky 60–${maxDisplayHz.toInt()} FPS."
+            isMali -> "ARM Mali GPU detected — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) & median/divergence occlusion fill active."
             isSoftware -> "Virtual/Software GPU detected — Auto mode uses $cpuCores-core CPU Diamond-Search block matching for best responsiveness."
-            else -> "Hardware GPU detected ($renderer) — 3-level Bidirectional Optical Flow Pyramid ($fp16Tag) active with $cpuCores-core CPU fallback."
+            else -> "Hardware GPU detected ($renderer) — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) active with $cpuCores-core CPU fallback."
         }
 
         detectedCapabilities = GpuCapabilities(
@@ -776,7 +825,7 @@ class SvpGlRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawBlockMatchPass(lumaTex: Int) {
+    private fun drawBlockMatchPass(lumaTex: Int, fp16: Boolean) {
         GLES20.glUseProgram(progBlockMatch)
         bindQuad(progBlockMatch)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -785,7 +834,25 @@ class SvpGlRenderer(
         GLES20.glUniform2f(GLES20.glGetUniformLocation(progBlockMatch, "uTexel"), 1f / BM_W, 1f / BM_H)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uRadius"), BM_RADIUS)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uStaticBias"), BM_STATIC_BIAS)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
+        GLES20.glUniform2f(
+            GLES20.glGetUniformLocation(progBlockMatch, "uMaxFlowUv"),
+            GPU_MAX_FLOW_U,
+            GPU_MAX_FLOW_V
+        )
+        // Encoder must write the same bias/scale the median pass and present pass decode with.
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uFlowBias"), if (fp16) 0f else 0.5f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uFlowScale"), if (fp16) 1f else 0.5f)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    /** Renders the 1x1 frame-level cut probe from the packed (prev,curr) luma texture. */
+    private fun drawCutMeanPass(lumaTex: Int) {
+        if (progCutMean == 0) return
+        GLES20.glUseProgram(progCutMean)
+        bindQuad(progCutMean)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lumaTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progCutMean, "uLuma"), 0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -802,7 +869,11 @@ class SvpGlRenderer(
         )
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowBias"), if (useFp16Flow) 0f else 0.5f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowScale"), if (useFp16Flow) 1f else 0.5f)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
+        GLES20.glUniform2f(
+            GLES20.glGetUniformLocation(progFlowMedian, "uMaxFlowUv"),
+            GPU_MAX_FLOW_U,
+            GPU_MAX_FLOW_V
+        )
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -850,12 +921,27 @@ class SvpGlRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTex"), 2)
 
-        val maxFlowUv = if (activeIsGpu) GPU_MAX_FLOW_UV else lastCpuMaxFlowUv
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cutMeanTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uCutTex"), 3)
+        // CPU flow leaves the probe stale, so use an unreachable threshold there (mean |diff| <= 1).
+        val cutThreshold = if (activeIsGpu) {
+            (BASE_CUT_MEAN_THRESHOLD * (cfg.sceneChangeThreshold / DEFAULT_SCENE_CUT_THRESHOLD))
+                .coerceIn(0.04f, 0.45f)
+        } else {
+            2.0f
+        }
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uCutThreshold"), cutThreshold)
+
+        // The CPU estimator encodes both axes with one scalar, so broadcast it; the GPU path uses
+        // its true per-axis range.
+        val maxFlowU = if (activeIsGpu) GPU_MAX_FLOW_U else lastCpuMaxFlowUv
+        val maxFlowV = if (activeIsGpu) GPU_MAX_FLOW_V else lastCpuMaxFlowUv
         val flowBias = if (activeIsGpu && useFp16Flow) 0.0f else 0.5f
         val flowScale = if (activeIsGpu && useFp16Flow) 1.0f else 0.5f
 
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uAlpha"), alpha)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uMaxFlowUv"), maxFlowUv)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(progMcfiPresent, "uMaxFlowUv"), maxFlowU, maxFlowV)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowBias"), flowBias)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowScale"), flowScale)
         // Both the GPU block-match and the CPU estimator now produce a single forward flow whose .a
@@ -1053,12 +1139,13 @@ class SvpGlRenderer(
     }
 
     private fun createFlowResources() {
-        // Single-level block-matching flow field at BM_W x BM_H (8-bit, matching the CPU layout).
-        val fused = createFboWithTexture(BM_W, BM_H, fp16 = false)
+        // Single-level block-matching flow field at BM_W x BM_H. RGBA16F when the driver allows it
+        // (higher vector precision, no 0.5 bias), otherwise the byte-exact RGBA8 layout.
+        val fused = createVerifiedFlowFbo()
         flowFusedFbo = fused.first
         flowFusedTex = fused.second
 
-        val median = createFboWithTexture(BM_W, BM_H, fp16 = false)
+        val median = createVerifiedFlowFbo()
         flowMedianFbo = median.first
         flowMedianTex = median.second
 
@@ -1066,9 +1153,35 @@ class SvpGlRenderer(
         bmLumaFbo = luma.first
         bmLumaTex = luma.second
 
+        val cut = createFboWithTexture(1, 1, fp16 = false)
+        cutMeanFbo = cut.first
+        cutMeanTex = cut.second
+
         val cpuPair = createFboWithTexture(CPU_LUMA_W, CPU_LUMA_H, fp16 = false)
         cpuLumaFbo = cpuPair.first
         cpuLumaTex = cpuPair.second
+    }
+
+    /**
+     * Creates a BM_W x BM_H flow target and verifies it is actually renderable. If the FP16 FBO
+     * comes back incomplete (some emulators advertise the extension but cannot attach RGBA16F),
+     * fall back to RGBA8 for the whole flow chain and report that through [useFp16Flow].
+     */
+    private fun createVerifiedFlowFbo(): Pair<Int, Int> {
+        val wantFp16 = useFp16Flow
+        val created = createFboWithTexture(BM_W, BM_H, fp16 = wantFp16)
+        if (!wantFp16) return created
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, created.first)
+        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) return created
+
+        Log.w(TAG, "RGBA16F flow FBO incomplete (0x${Integer.toHexString(status)}); using RGBA8")
+        GLES20.glDeleteFramebuffers(1, intArrayOf(created.first), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(created.second), 0)
+        useFp16Flow = false
+        return createFboWithTexture(BM_W, BM_H, fp16 = false)
     }
 
     private fun ensureFrameRingBuffers(w: Int, h: Int) {
@@ -1121,6 +1234,7 @@ class SvpGlRenderer(
         progFlowMedian = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.FLOW_MEDIAN_FS)
         progLumaPack = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.LUMA_PACK_FS)
         progBlockMatch = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.BLOCK_MATCH_FS)
+        progCutMean = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.CUT_MEAN_FS)
         progMcfiPresent = linkProgram(OpticalFlowShaders.PRESENT_ASPECT_VS, OpticalFlowShaders.MCFI_WARP_PRESENT_FS)
     }
 

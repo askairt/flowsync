@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -29,15 +30,20 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import com.example.data.AbLoopBounds
 import com.example.data.AppThemeMode
+import com.example.data.AudioEnhancementConfig
+import com.example.data.AudioPreset
 import com.example.data.BenchmarkSummary
 import com.example.data.CuratedTestStream
 import com.example.data.ExternalSubtitleConfig
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
+import com.example.data.LoopMode
 import com.example.data.MediaTrackOption
 import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
@@ -52,6 +58,7 @@ import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
+import com.example.engine.AudioEnhancementController
 import com.example.engine.FlowSyncBenchmark
 import com.example.service.FlowSyncPlaybackService
 import com.example.service.PlaybackBridge
@@ -118,6 +125,10 @@ data class FlowSyncUiState(
     val onlineSubtitleResults: List<OnlineSubtitleResult> = emptyList(),
     val playbackSpeed: Float = 1.0f,
     val isFullscreen: Boolean = false,
+    val isControlsLocked: Boolean = false,
+    val loopMode: LoopMode = LoopMode.OFF,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
     val streamResetToken: Int = 0,
     val errorMessage: String? = null,
     val isYouTubeError: Boolean = false,
@@ -154,6 +165,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         .build()
     private val streamResolver = YouTubeStreamResolver(httpClient = okHttpClient)
     private val onlineSubtitleService = OnlineSubtitleService(httpClient = okHttpClient)
+    private val audioEnhancement = AudioEnhancementController()
 
     private val _uiState = MutableStateFlow(FlowSyncUiState())
     val uiState: StateFlow<FlowSyncUiState> = _uiState.asStateFlow()
@@ -214,8 +226,18 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun initExoPlayer() {
+        // Buffer policy tuned against real CDN jitter: the old 1.5 s start / 3 s after-rebuffer
+        // targets turned any brief segment hiccup into a visible "Buffering stream…" stop. A 30 s
+        // floor also keeps YouTube's separate video+audio tracks far enough ahead that one slow
+        // connection cannot stall playback.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 1_500, 3_000)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 2_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 5_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
@@ -227,7 +249,12 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             .build()
 
         player.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+        player.repeatMode = repeatModeFor(_uiState.value.loopMode)
         player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                audioEnhancement.attach(audioSessionId, _uiState.value.svpConfig.audioEnhancement)
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _uiState.update { it.copy(isPlaying = isPlaying) }
                 if (!isPlaying) {
@@ -248,6 +275,11 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 if (playbackState == Player.STATE_ENDED) {
                     persistCurrentProgressSnapshot(forceClear = true)
                     val st = _uiState.value
+                    if (st.loopMode == LoopMode.LOOP_ONE) {
+                        player.seekTo(0L)
+                        player.play()
+                        return
+                    }
                     if (st.svpConfig.autoPlayQueue && st.hasNextInQueue) {
                         playNextInQueue()
                     } else {
@@ -365,8 +397,47 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         })
+        // Playback has no other instrumentation, which makes a user-reported "it stopped" stall hard
+        // to diagnose after the fact. Log state transitions and load failures so logcat always shows
+        // whether a stall was a network wait, an HTTP error, or a decode fault.
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onPlaybackStateChanged(
+                eventTime: AnalyticsListener.EventTime,
+                state: Int
+            ) {
+                val label = when (state) {
+                    Player.STATE_IDLE -> "IDLE"
+                    Player.STATE_BUFFERING -> "BUFFERING"
+                    Player.STATE_READY -> "READY"
+                    Player.STATE_ENDED -> "ENDED"
+                    else -> "STATE_$state"
+                }
+                Log.d(TAG, "player state=$label playWhenReady=${_uiState.value.isPlaying}")
+            }
+
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo,
+                mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData,
+                error: java.io.IOException,
+                wasCanceled: Boolean
+            ) {
+                Log.w(
+                    TAG,
+                    "load error (${error.javaClass.simpleName}): ${error.message} cancelled=$wasCanceled"
+                )
+            }
+        })
         exoPlayer = player
+        audioEnhancement.attach(player.audioSessionId, _uiState.value.svpConfig.audioEnhancement)
     }
+
+    private fun repeatModeFor(mode: LoopMode): Int =
+        if (mode == LoopMode.LOOP_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+
+    /** True when the audio effects chain opened at least one platform effect. */
+    val isAudioEnhancementSupported: Boolean
+        get() = audioEnhancement.isSupported
 
     private fun observePreferences() {
         // Hydrate persisted config and theme once on startup so ViewModel stays the
@@ -375,6 +446,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val savedConfig = preferencesRepo.svpConfigFlow.first()
             _uiState.update { it.copy(svpConfig = savedConfig) }
+            audioEnhancement.applyConfig(savedConfig.audioEnhancement)
         }
         viewModelScope.launch {
             val savedTheme = preferencesRepo.themeModeFlow.first()
@@ -399,9 +471,21 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             while (isActive) {
                 val player = exoPlayer
                 if (player != null && _uiState.value.currentMedia != null) {
-                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    var pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _uiState.value.durationMs
                     val buf = player.bufferedPosition.coerceAtLeast(0L)
+                    val loopState = _uiState.value
+                    val abLoopTarget = AbLoopBounds.seekTarget(
+                        loopMode = loopState.loopMode,
+                        startMs = loopState.abLoopStartMs,
+                        endMs = loopState.abLoopEndMs,
+                        positionMs = pos,
+                        durationMs = dur
+                    )
+                    if (abLoopTarget != null) {
+                        player.seekTo(abLoopTarget)
+                        pos = abLoopTarget
+                    }
                     _uiState.update {
                         it.copy(
                             positionMs = pos,
@@ -468,7 +552,8 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 activeTab = tab,
-                isFullscreen = if (tab != AppTab.PLAYER) false else it.isFullscreen
+                isFullscreen = if (tab != AppTab.PLAYER) false else it.isFullscreen,
+                isControlsLocked = if (tab != AppTab.PLAYER) false else it.isControlsLocked
             )
         }
     }
@@ -477,11 +562,92 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 isFullscreen = fullscreen,
+                isControlsLocked = controlsLockedAfterFullscreenChange(it.isControlsLocked, fullscreen),
                 manualZoom = 1.0f,
                 panOffsetX = 0f,
                 panOffsetY = 0f
             )
         }
+    }
+
+    // --- Screen Lock Mode ---
+
+    fun setControlsLocked(locked: Boolean) {
+        _uiState.update { it.copy(isControlsLocked = locked) }
+    }
+
+    fun toggleControlsLock() {
+        _uiState.update { it.copy(isControlsLocked = !it.isControlsLocked) }
+    }
+
+    // --- Loop Mode (Repeat One & A–B) ---
+
+    fun setLoopMode(mode: LoopMode) {
+        _uiState.update { it.copy(loopMode = mode) }
+        exoPlayer?.repeatMode = repeatModeFor(mode)
+    }
+
+    fun cycleLoopMode() {
+        setLoopMode(_uiState.value.loopMode.next())
+    }
+
+    fun markAbLoopStart() {
+        val st = _uiState.value
+        val positionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: st.positionMs
+        val bounds = AbLoopBounds(st.abLoopStartMs, st.abLoopEndMs)
+            .withStart(positionMs, st.durationMs)
+        _uiState.update {
+            it.copy(
+                loopMode = LoopMode.AB_LOOP,
+                abLoopStartMs = bounds.startMs,
+                abLoopEndMs = bounds.endMs
+            )
+        }
+        exoPlayer?.repeatMode = repeatModeFor(LoopMode.AB_LOOP)
+    }
+
+    fun markAbLoopEnd() {
+        val st = _uiState.value
+        val positionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: st.positionMs
+        val bounds = AbLoopBounds(st.abLoopStartMs, st.abLoopEndMs)
+            .withEnd(positionMs, st.durationMs)
+        _uiState.update {
+            it.copy(
+                loopMode = LoopMode.AB_LOOP,
+                abLoopStartMs = bounds.startMs,
+                abLoopEndMs = bounds.endMs
+            )
+        }
+        exoPlayer?.repeatMode = repeatModeFor(LoopMode.AB_LOOP)
+    }
+
+    fun clearAbLoop() {
+        _uiState.update {
+            it.copy(
+                loopMode = if (it.loopMode == LoopMode.AB_LOOP) LoopMode.OFF else it.loopMode,
+                abLoopStartMs = null,
+                abLoopEndMs = null
+            )
+        }
+        exoPlayer?.repeatMode = repeatModeFor(_uiState.value.loopMode)
+    }
+
+    // --- Equalizer & Audio Enhancement ---
+
+    fun updateAudioEnhancement(
+        transform: (AudioEnhancementConfig) -> AudioEnhancementConfig
+    ) {
+        val next = transform(_uiState.value.svpConfig.audioEnhancement).sanitized()
+        updateSvpConfig { it.copy(audioEnhancement = next) }
+        audioEnhancement.applyConfig(next)
+    }
+
+    fun setAudioEnhancementPreset(preset: AudioPreset) {
+        updateAudioEnhancement { it.withPreset(preset, enable = true) }
+    }
+
+    fun resetAudioEnhancement() {
+        updateAudioEnhancement { it.reset() }
     }
 
     fun setZoomPan(zoom: Float, panX: Float, panY: Float) {
@@ -1364,6 +1530,12 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     }
 
     companion object {
+        private const val TAG = "FlowSyncPlayer"
+
+        /** Lock mode never survives leaving fullscreen; otherwise it is preserved. */
+        fun controlsLockedAfterFullscreenChange(locked: Boolean, isFullscreen: Boolean): Boolean =
+            isFullscreen && locked
+
         fun inferSubtitleMimeType(fileName: String): String {
             val lower = fileName.lowercase(Locale.US)
             return when {
@@ -1837,6 +2009,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         embeddedCueDelayJob?.cancel()
         benchmarkJob?.cancel()
         resumeToastJob?.cancel()
+        audioEnhancement.release()
         exoPlayer?.release()
         exoPlayer = null
     }
