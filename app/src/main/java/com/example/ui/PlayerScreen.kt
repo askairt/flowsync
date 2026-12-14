@@ -120,6 +120,7 @@ import com.example.data.SvpConfig
 import com.example.data.TargetFpsMode
 import com.example.data.VideoScaleMode
 import com.example.engine.SvpPlayerSurface
+import com.example.ui.components.glassSurface
 import com.example.ui.theme.Ink
 import com.example.ui.theme.StageOverlayGlass
 import com.example.ui.theme.StageInkText
@@ -128,6 +129,7 @@ import com.example.ui.theme.StageOverlayPill
 import com.example.ui.theme.StageAccent
 import com.example.ui.theme.StageInk
 import com.example.ui.theme.StageGood
+import com.example.ui.theme.SmoothCornerShape
 import com.example.viewmodel.FlowSyncUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -561,7 +563,7 @@ fun PlayerScreen(
                     }
                     Surface(
                         color = Color.Black.copy(alpha = subStyle.backdropOpacity.coerceIn(0f, 0.95f)),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = SmoothCornerShape(8.dp),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(
@@ -900,11 +902,11 @@ private fun LiveTelemetryBadge(
 ) {
     val isOff = config.targetFpsMode == TargetFpsMode.OFF
 
-    Surface(
-        color = StageOverlayGlass,
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-        modifier = modifier.testTag("live_telemetry_hud")
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .testTag("live_telemetry_hud")
+            .glassSurface(shape, tint = StageOverlayGlass)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1048,7 +1050,7 @@ private fun PlayerControlsOverlay(
                     Surface(
                         onClick = { showQualityMenu = true },
                         color = StageOverlayPill,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = SmoothCornerShape(8.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.testTag("quality_selector_button")
                     ) {
@@ -1134,7 +1136,7 @@ private fun PlayerControlsOverlay(
                                             if (track.isOriginal) {
                                                 Surface(
                                                     color = MaterialTheme.colorScheme.primaryContainer,
-                                                    shape = RoundedCornerShape(4.dp)
+                                                    shape = SmoothCornerShape(4.dp)
                                                 ) {
                                                     Text(
                                                         text = "ORIGINAL",
@@ -1364,7 +1366,7 @@ private fun PlayerControlsOverlay(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(StageOverlayGlass)
+                        .glassSurface(CircleShape, tint = StageOverlayGlass, rim = false)
                         .testTag("queue_previous_button")
                 ) {
                     Icon(
@@ -1381,7 +1383,7 @@ private fun PlayerControlsOverlay(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(StageOverlayGlass)
+                    .glassSurface(CircleShape, tint = StageOverlayGlass, rim = false)
                     .testTag("seek_back_button")
             ) {
                 Icon(
@@ -1413,7 +1415,7 @@ private fun PlayerControlsOverlay(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(StageOverlayGlass)
+                    .glassSurface(CircleShape, tint = StageOverlayGlass, rim = false)
                     .testTag("seek_forward_button")
             ) {
                 Icon(
@@ -1431,7 +1433,7 @@ private fun PlayerControlsOverlay(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(StageOverlayGlass)
+                        .glassSurface(CircleShape, tint = StageOverlayGlass, rim = false)
                         .testTag("queue_next_button")
                 ) {
                     Icon(
@@ -1499,7 +1501,7 @@ private fun PlayerControlsOverlay(
                         Surface(
                             onClick = { showScaleMenu = true },
                             color = StageOverlayPill,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = SmoothCornerShape(6.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.testTag("scale_mode_button")
                         ) {
@@ -1556,7 +1558,7 @@ private fun PlayerControlsOverlay(
                         Surface(
                             onClick = { showSpeedMenu = true },
                             color = StageOverlayPill,
-                            shape = RoundedCornerShape(6.dp),
+                            shape = SmoothCornerShape(6.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.testTag("playback_speed_button")
                         ) {
@@ -1608,11 +1610,11 @@ private fun DoubleTapSeekPill(
     val absSeconds = (abs(deltaMs) / 1000L).coerceAtLeast(5L)
     val label = if (isForward) "+${absSeconds}s" else "-${absSeconds}s"
 
-    Surface(
-        color = StageOverlayGlass,
-        shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-        modifier = modifier.testTag("double_tap_seek_feedback")
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .testTag("double_tap_seek_feedback")
+            .glassSurface(shape, tint = StageOverlayGlass)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1662,11 +1664,11 @@ private fun GestureLevelHud(
         GestureHudType.BRIGHTNESS -> R.string.label_gesture_brightness
     }
 
-    Surface(
-        color = StageOverlayGlass,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-        modifier = modifier.testTag("gesture_volume_brightness_hud")
+    val hudShape = SmoothCornerShape(16.dp)
+    Box(
+        modifier = modifier
+            .testTag("gesture_volume_brightness_hud")
+            .glassSurface(hudShape, tint = StageOverlayGlass)
     ) {
         Column(
             modifier = Modifier
@@ -1699,7 +1701,7 @@ private fun GestureLevelHud(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(SmoothCornerShape(3.dp))
             )
         }
     }
@@ -1747,7 +1749,7 @@ private fun EmptyVideoStageOverlay(
                             containerColor = StageInkText,
                             contentColor = Ink
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SmoothCornerShape(12.dp),
                         modifier = Modifier.testTag("empty_stage_verify_youtube_button")
                     ) {
                         Icon(
@@ -1765,7 +1767,7 @@ private fun EmptyVideoStageOverlay(
                             containerColor = StageInkText,
                             contentColor = Ink
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SmoothCornerShape(12.dp),
                         modifier = Modifier.testTag("empty_stage_home_button")
                     ) {
                         Text("Browse Streams", fontWeight = FontWeight.SemiBold)
