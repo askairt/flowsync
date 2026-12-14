@@ -91,316 +91,6 @@ object OpticalFlowShaders {
         }
     """
 
-    // Pass 2b: 4-tap Box Downsample + Spatial Gradients for building coarser pyramid levels (160x90, 80x45)
-    const val DOWNSAMPLE_LUMA_GRAD_FS = """
-        precision mediump float;
-        uniform sampler2D uSrcPyrTex;
-        uniform highp vec2 uSrcTexelSize;
-        varying highp vec2 vTexCoord;
-
-        void main() {
-            highp vec2 h = uSrcTexelSize * 0.5;
-            mediump float y0 = texture2D(uSrcPyrTex, vTexCoord + vec2(-h.x, -h.y)).r;
-            mediump float y1 = texture2D(uSrcPyrTex, vTexCoord + vec2( h.x, -h.y)).r;
-            mediump float y2 = texture2D(uSrcPyrTex, vTexCoord + vec2(-h.x,  h.y)).r;
-            mediump float y3 = texture2D(uSrcPyrTex, vTexCoord + vec2( h.x,  h.y)).r;
-            mediump float avgY = (y0 + y1 + y2 + y3) * 0.25;
-
-            mediump float yl = texture2D(uSrcPyrTex, vTexCoord - vec2(uSrcTexelSize.x * 2.0, 0.0)).r;
-            mediump float yr = texture2D(uSrcPyrTex, vTexCoord + vec2(uSrcTexelSize.x * 2.0, 0.0)).r;
-            mediump float yd = texture2D(uSrcPyrTex, vTexCoord - vec2(0.0, uSrcTexelSize.y * 2.0)).r;
-            mediump float yu = texture2D(uSrcPyrTex, vTexCoord + vec2(0.0, uSrcTexelSize.y * 2.0)).r;
-
-            mediump float gx = clamp((yr - yl) * 0.5 + 0.5, 0.0, 1.0);
-            mediump float gy = clamp((yu - yd) * 0.5 + 0.5, 0.0, 1.0);
-            gl_FragColor = vec4(avgY, gx, gy, 1.0);
-        }
-    """
-
-    // Pass 3a: Coarse Pyramid Level (80x45) Wide Multi-Scale Block Matching + Iterative Lucas-Kanade
-    // Captures large fast camera pans & action sweeps across up to 18% of screen width/height per frame.
-    const val PYR_FLOW_COARSE_FS = """
-        precision highp float;
-        uniform sampler2D uPrevLuma;
-        uniform sampler2D uCurrLuma;
-        uniform highp vec2 uLevelTexelSize;
-        uniform highp float uMaxFlowUv;
-        uniform highp float uFlowBias;
-        uniform highp float uFlowScale;
-        varying highp vec2 vTexCoord;
-
-        mediump float patchSad(highp vec2 uv, highp vec2 offset) {
-            highp vec2 s = uLevelTexelSize * 1.25;
-            highp vec2 t = clamp(uv + offset, vec2(0.004), vec2(0.996));
-            mediump float err = abs(texture2D(uPrevLuma, uv).r - texture2D(uCurrLuma, t).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2( s.x, 0.0)).r - texture2D(uCurrLuma, t + vec2( s.x, 0.0)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(-s.x, 0.0)).r - texture2D(uCurrLuma, t + vec2(-s.x, 0.0)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(0.0,  s.y)).r - texture2D(uCurrLuma, t + vec2(0.0,  s.y)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(0.0, -s.y)).r - texture2D(uCurrLuma, t + vec2(0.0, -s.y)).r);
-            return err * 0.2;
-        }
-
-        void tryOffset(highp vec2 uv, highp vec2 cand, inout highp vec2 bestVec, inout mediump float bestErr) {
-            mediump float err = patchSad(uv, cand);
-            if (err < bestErr) {
-                bestErr = err;
-                bestVec = cand;
-            }
-        }
-
-        void main() {
-            // Very slight tie-breaker only for identical noise patches (does NOT suppress slow pans)
-            highp vec2 bestVec = vec2(0.0);
-            mediump float bestErr = patchSad(vTexCoord, vec2(0.0)) - 0.0015;
-
-            // Outer ring (~12% UV) + Mid ring (~6% UV) + Inner ring (~2.5% UV)
-            highp float rOuter = uMaxFlowUv * 0.68;
-            highp float rMid   = uMaxFlowUv * 0.34;
-            highp float rInner = uLevelTexelSize.x * 2.2;
-
-            // 8 directions at outer ring
-            tryOffset(vTexCoord, vec2( rOuter, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rOuter, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(0.0,  rOuter * 0.85), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(0.0, -rOuter * 0.85), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2( rOuter,  rOuter * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rOuter,  rOuter * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2( rOuter, -rOuter * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rOuter, -rOuter * 0.85) * 0.71, bestVec, bestErr);
-
-            // 8 directions at mid ring
-            tryOffset(vTexCoord, vec2( rMid, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rMid, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(0.0,  rMid * 0.85), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(0.0, -rMid * 0.85), bestVec, bestErr);
-            tryOffset(vTexCoord, vec2( rMid,  rMid * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rMid,  rMid * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2( rMid, -rMid * 0.85) * 0.71, bestVec, bestErr);
-            tryOffset(vTexCoord, vec2(-rMid, -rMid * 0.85) * 0.71, bestVec, bestErr);
-
-            // Local refinement diamond around best coarse match
-            highp vec2 anchor = bestVec;
-            tryOffset(vTexCoord, anchor + vec2( rInner, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, anchor + vec2(-rInner, 0.0), bestVec, bestErr);
-            tryOffset(vTexCoord, anchor + vec2(0.0,  rInner), bestVec, bestErr);
-            tryOffset(vTexCoord, anchor + vec2(0.0, -rInner), bestVec, bestErr);
-
-            // 2-step Lucas-Kanade gradient refinement
-            for (int iter = 0; iter < 2; iter++) {
-                vec4 pData = texture2D(uPrevLuma, vTexCoord);
-                vec4 cData = texture2D(uCurrLuma, clamp(vTexCoord + bestVec, vec2(0.002), vec2(0.998)));
-                mediump float ix = (pData.g - 0.5) * 2.0 + (cData.g - 0.5);
-                mediump float iy = (pData.b - 0.5) * 2.0 + (cData.b - 0.5);
-                mediump float it = cData.r - pData.r;
-                mediump float denom = ix * ix + iy * iy + 0.012;
-                highp vec2 delta = -vec2(ix, iy) * (it / denom) * uLevelTexelSize * 0.85;
-                delta = clamp(delta, -uLevelTexelSize * 1.6, uLevelTexelSize * 1.6);
-                bestVec = clamp(bestVec + delta, vec2(-uMaxFlowUv), vec2(uMaxFlowUv));
-            }
-
-            mediump float finalErr = patchSad(vTexCoord, bestVec);
-            mediump float conf = clamp(1.0 - finalErr * 3.2, 0.0, 1.0);
-            highp vec2 normMv = clamp(bestVec / uMaxFlowUv, vec2(-1.0), vec2(1.0));
-            highp vec2 enc = normMv * uFlowScale + uFlowBias;
-            gl_FragColor = vec4(enc.x, enc.y, conf, clamp(finalErr * 2.5, 0.0, 1.0));
-        }
-    """
-
-    // Pass 3b: Fine Pyramid Refinement (160x90 and 320x180)
-    // Uses SVP-style multi-neighbor spatial predictor selection from the coarser level,
-    // followed by fine local diamond search and 2-iteration sub-pixel Lucas-Kanade refinement.
-    const val PYR_FLOW_REFINE_FS = """
-        precision highp float;
-        uniform sampler2D uPrevLuma;
-        uniform sampler2D uCurrLuma;
-        uniform sampler2D uCoarseFlow;
-        uniform highp vec2 uLevelTexelSize;
-        uniform highp vec2 uCoarseTexelSize;
-        uniform highp float uSearchRadiusMul;
-        uniform highp float uMaxFlowUv;
-        uniform highp float uFlowBias;
-        uniform highp float uFlowScale;
-        varying highp vec2 vTexCoord;
-
-        highp vec2 decodeFlow(highp vec2 raw) {
-            return ((raw - uFlowBias) / uFlowScale) * uMaxFlowUv;
-        }
-
-        mediump float patchSad(highp vec2 uv, highp vec2 offset) {
-            highp vec2 s = uLevelTexelSize * 1.35;
-            highp vec2 t = clamp(uv + offset, vec2(0.002), vec2(0.998));
-            mediump float err = abs(texture2D(uPrevLuma, uv).r - texture2D(uCurrLuma, t).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2( s.x, 0.0)).r - texture2D(uCurrLuma, t + vec2( s.x, 0.0)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(-s.x, 0.0)).r - texture2D(uCurrLuma, t + vec2(-s.x, 0.0)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(0.0,  s.y)).r - texture2D(uCurrLuma, t + vec2(0.0,  s.y)).r);
-            err += abs(texture2D(uPrevLuma, uv + vec2(0.0, -s.y)).r - texture2D(uCurrLuma, t + vec2(0.0, -s.y)).r);
-            return err * 0.2;
-        }
-
-        void tryCand(highp vec2 uv, highp vec2 cand, inout highp vec2 bestVec, inout mediump float bestErr) {
-            highp vec2 c = clamp(cand, vec2(-uMaxFlowUv), vec2(uMaxFlowUv));
-            mediump float err = patchSad(uv, c);
-            if (err < bestErr) {
-                bestErr = err;
-                bestVec = c;
-            }
-        }
-
-        void main() {
-            // SVP-style spatial predictor candidates from coarser pyramid level (+ zero predictor)
-            highp vec2 predC = decodeFlow(texture2D(uCoarseFlow, vTexCoord).rg);
-            highp vec2 predL = decodeFlow(texture2D(uCoarseFlow, vTexCoord - vec2(uCoarseTexelSize.x, 0.0)).rg);
-            highp vec2 predR = decodeFlow(texture2D(uCoarseFlow, vTexCoord + vec2(uCoarseTexelSize.x, 0.0)).rg);
-            highp vec2 predU = decodeFlow(texture2D(uCoarseFlow, vTexCoord + vec2(0.0, uCoarseTexelSize.y)).rg);
-            highp vec2 predD = decodeFlow(texture2D(uCoarseFlow, vTexCoord - vec2(0.0, uCoarseTexelSize.y)).rg);
-
-            highp vec2 bestVec = predC;
-            mediump float bestErr = patchSad(vTexCoord, predC);
-
-            tryCand(vTexCoord, predL, bestVec, bestErr);
-            tryCand(vTexCoord, predR, bestVec, bestErr);
-            tryCand(vTexCoord, predU, bestVec, bestErr);
-            tryCand(vTexCoord, predD, bestVec, bestErr);
-            tryCand(vTexCoord, vec2(0.0), bestVec, bestErr);
-
-            // Fine multi-ring refinement around winning predictor
-            highp vec2 step1 = uLevelTexelSize * (2.2 * uSearchRadiusMul);
-            highp vec2 step2 = uLevelTexelSize * (0.9 * uSearchRadiusMul);
-
-            highp vec2 anchor1 = bestVec;
-            tryCand(vTexCoord, anchor1 + vec2( step1.x, 0.0), bestVec, bestErr);
-            tryCand(vTexCoord, anchor1 + vec2(-step1.x, 0.0), bestVec, bestErr);
-            tryCand(vTexCoord, anchor1 + vec2(0.0,  step1.y), bestVec, bestErr);
-            tryCand(vTexCoord, anchor1 + vec2(0.0, -step1.y), bestVec, bestErr);
-
-            highp vec2 anchor2 = bestVec;
-            tryCand(vTexCoord, anchor2 + vec2( step2.x, 0.0), bestVec, bestErr);
-            tryCand(vTexCoord, anchor2 + vec2(-step2.x, 0.0), bestVec, bestErr);
-            tryCand(vTexCoord, anchor2 + vec2(0.0,  step2.y), bestVec, bestErr);
-            tryCand(vTexCoord, anchor2 + vec2(0.0, -step2.y), bestVec, bestErr);
-
-            // 2-iteration symmetric Lucas-Kanade sub-pixel refinement
-            for (int iter = 0; iter < 2; iter++) {
-                vec4 pData = texture2D(uPrevLuma, vTexCoord);
-                vec4 cData = texture2D(uCurrLuma, clamp(vTexCoord + bestVec, vec2(0.002), vec2(0.998)));
-                mediump float ix = (pData.g - 0.5) + (cData.g - 0.5);
-                mediump float iy = (pData.b - 0.5) + (cData.b - 0.5);
-                mediump float it = cData.r - pData.r;
-                mediump float gradSq = ix * ix + iy * iy + 0.01;
-                highp vec2 lkDelta = -vec2(ix, iy) * (it / gradSq) * uLevelTexelSize * 0.9;
-                lkDelta = clamp(lkDelta, -uLevelTexelSize * 1.4, uLevelTexelSize * 1.4);
-                bestVec = clamp(bestVec + lkDelta, vec2(-uMaxFlowUv), vec2(uMaxFlowUv));
-            }
-
-            mediump float finalErr = patchSad(vTexCoord, bestVec);
-            mediump float conf = clamp(1.0 - finalErr * 3.4, 0.0, 1.0);
-            highp vec2 normMv = clamp(bestVec / uMaxFlowUv, vec2(-1.0), vec2(1.0));
-            highp vec2 enc = normMv * uFlowScale + uFlowBias;
-            gl_FragColor = vec4(enc.x, enc.y, conf, clamp(finalErr * 2.5, 0.0, 1.0));
-        }
-    """
-
-    // Pass 4: Bidirectional Flow Regularization, Forward-Backward Occlusion Analysis & Zero-Stall Scene Cut Detection
-    // Outputs:
-    //   .rg = regularized forward motion vector (encoded via uFlowBias / uFlowScale)
-    //   .b  = confidence (0.0 signals hard scene cut!)
-    //   .a  = occlusion balance [0.0..1.0]: 0.5 = bidirectional 50/50, 0.0 = favor prev, 1.0 = favor curr
-    const val FLOW_BIDIR_FUSION_FS = """
-        precision highp float;
-        uniform sampler2D uFwdFlowTex;
-        uniform sampler2D uBwdFlowTex;
-        uniform sampler2D uCoarsePrevLuma;
-        uniform sampler2D uCoarseCurrLuma;
-        uniform highp vec2 uFlowTexelSize;
-        uniform highp float uMaxFlowUv;
-        uniform highp float uSceneCutThreshold;
-        uniform highp float uFlowBias;
-        uniform highp float uFlowScale;
-        varying highp vec2 vTexCoord;
-
-        highp vec2 decodeFlow(highp vec2 raw) {
-            return ((raw - uFlowBias) / uFlowScale) * uMaxFlowUv;
-        }
-
-        void main() {
-            // Zero-stall GPU global scene-cut check on 80x45 luma level (12 distributed samples)
-            mediump float globalDiff = 0.0;
-            for (int sy = 0; sy < 3; sy++) {
-                highp float py = 0.2 + float(sy) * 0.3;
-                for (int sx = 0; sx < 4; sx++) {
-                    highp float px = 0.125 + float(sx) * 0.25;
-                    globalDiff += abs(
-                        texture2D(uCoarsePrevLuma, vec2(px, py)).r -
-                        texture2D(uCoarseCurrLuma, vec2(px, py)).r
-                    );
-                }
-            }
-            globalDiff /= 12.0;
-            if (globalDiff > uSceneCutThreshold) {
-                // Encode 0 vector + confidence=0.0 to signal crisp scene cut
-                gl_FragColor = vec4(uFlowBias, uFlowBias, 0.0, 0.5);
-                return;
-            }
-
-            vec4 c = texture2D(uFwdFlowTex, vTexCoord);
-            vec4 l = texture2D(uFwdFlowTex, vTexCoord - vec2(uFlowTexelSize.x, 0.0));
-            vec4 r = texture2D(uFwdFlowTex, vTexCoord + vec2(uFlowTexelSize.x, 0.0));
-            vec4 d = texture2D(uFwdFlowTex, vTexCoord - vec2(0.0, uFlowTexelSize.y));
-            vec4 u = texture2D(uFwdFlowTex, vTexCoord + vec2(0.0, uFlowTexelSize.y));
-
-            highp vec2 mvC = decodeFlow(c.rg);
-            highp vec2 mvL = decodeFlow(l.rg);
-            highp vec2 mvR = decodeFlow(r.rg);
-            highp vec2 mvD = decodeFlow(d.rg);
-            highp vec2 mvU = decodeFlow(u.rg);
-
-            // Edge-aware confidence-weighted smoothing (preserves crisp moving object edges)
-            mediump float wc = c.b + 0.18;
-            mediump float wl = (l.b + 0.05) * exp(-c.a * 2.0);
-            mediump float wr = (r.b + 0.05) * exp(-c.a * 2.0);
-            mediump float wd = (d.b + 0.05) * exp(-c.a * 2.0);
-            mediump float wu = (u.b + 0.05) * exp(-c.a * 2.0);
-            mediump float wSum = wc + wl + wr + wd + wu;
-
-            highp vec2 smoothFwd = (mvC * wc + mvL * wl + mvR * wr + mvD * wd + mvU * wu) / wSum;
-
-            // Forward-backward consistency & occlusion analysis:
-            // Compare forward mv(prev->curr) against backward mv(curr->prev) at both endpoints
-            highp vec2 fwdTargetUv = clamp(vTexCoord + smoothFwd, vec2(0.002), vec2(0.998));
-            vec4 bwdAtTarget = texture2D(uBwdFlowTex, fwdTargetUv);
-            highp vec2 mvBwdAtTarget = decodeFlow(bwdAtTarget.rg);
-
-            vec4 bwdHere = texture2D(uBwdFlowTex, vTexCoord);
-            highp vec2 mvBwdHere = decodeFlow(bwdHere.rg);
-
-            // Consistency: mvFwd + mvBwd(x + mvFwd) should be ~0 on non-occluded pixels
-            highp float fbMismatch = length(smoothFwd + mvBwdAtTarget) / max(uMaxFlowUv * 0.18, 0.001);
-
-            // Pick best consistent vector if backward flow is more confident in disoccluded zones
-            highp vec2 finalMv = smoothFwd;
-            if (c.b + 0.12 < bwdHere.b && fbMismatch > 0.6) {
-                finalMv = -mvBwdHere;
-            }
-
-            // Compute occlusion balance for SVP Single-Sided Occlusion Fill:
-            // c.b = forward match quality (prev valid); bwdAtTarget.b = backward match quality (curr valid)
-            mediump float errDiff = clamp((bwdAtTarget.b - c.b) * 1.8, -1.0, 1.0);
-            mediump float occStrength = clamp(fbMismatch * 0.75, 0.0, 1.0);
-            mediump float occBalance = clamp(0.5 + 0.5 * errDiff * occStrength, 0.0, 1.0);
-
-            mediump float flowDivergence = (length(mvL - mvR) + length(mvU - mvD)) / max(uMaxFlowUv * 0.25, 0.001);
-            mediump float avgConf = clamp(
-                ((c.b * 2.0 + l.b + r.b + d.b + u.b) / 6.0) * (1.0 - clamp(flowDivergence * 0.25, 0.0, 0.5)),
-                0.04,
-                1.0
-            );
-
-            highp vec2 normMv = clamp(finalMv / uMaxFlowUv, vec2(-1.0), vec2(1.0));
-            highp vec2 enc = normMv * uFlowScale + uFlowBias;
-            gl_FragColor = vec4(enc.x, enc.y, avgConf, occBalance);
-        }
-    """
-
     // Pass 5: Full-Resolution Bidirectional MCFI Warp + Single-Sided SVP Occlusion Fill + Split A/B + Vector Overlay
     const val MCFI_WARP_PRESENT_FS = """
         precision highp float;
@@ -486,7 +176,9 @@ object OpticalFlowShaders {
             }
 
             vec4 flowSample = texture2D(uFlowTex, uv);
-            bool gpuSceneCut = (uIsBidirGpuFlow > 0.5) && (flowSample.b < 0.02);
+            // Confidence collapses to ~0 on a hard cut (and on very bad matches), which is a reliable
+            // per-pixel cue to fall back to real frames for both the GPU block-match and CPU flows.
+            bool gpuSceneCut = flowSample.b < 0.02;
 
             // Native passthrough or crisp Scene Cut (prevents morphing smear across hard cuts)
             if (uInterpolationEnabled < 0.5 || uSceneCut > 0.5 || gpuSceneCut) {
@@ -497,7 +189,9 @@ object OpticalFlowShaders {
             }
 
             // Shape phase alpha according to SVP Profile
-            float shapedAlpha = mix(step(0.5, uAlpha), uAlpha, uBlendCurve);
+            // Continuous easing: a raw step() blended against uAlpha produced a ~0.1 blend-weight
+            // jump at exactly uAlpha == 0.5, which shows up as a mid-interval cadence "pop".
+            float shapedAlpha = mix(smoothstep(0.0, 1.0, uAlpha), uAlpha, uBlendCurve);
 
             // Decode high-precision motion vector
             highp vec2 mv = ((flowSample.rg - uFlowBias) / uFlowScale) * uMaxFlowUv;
@@ -526,15 +220,25 @@ object OpticalFlowShaders {
 
             if (uIsBidirGpuFlow > 0.5) {
                 mediump float occBalance = flowSample.a; // 0.0 = favor prev, 0.5 = balanced, 1.0 = favor curr
-                mediump float occBias = (occBalance - 0.5) * 2.0;
-                if (occBias > 0.1) {
-                    blendWeight = mix(shapedAlpha, 1.0, occBias * 0.85);
-                } else if (occBias < -0.1) {
-                    blendWeight = mix(shapedAlpha, 0.0, (-occBias) * 0.85);
-                }
-                // Only engage raw-frame artifact masking on extreme unrecoverable mismatch (e.g. transparency/cuts)
+                // Nudge the temporal blend toward the un-occluded frame instead of hard-overriding it.
+                // An unconditional 0/1 override flips the result per-pixel between the two warped
+                // frames wherever the occlusion estimate is noisy, which reads as patchy tearing.
+                mediump float occBias = clamp((occBalance - 0.5) * 2.0, -1.0, 1.0);
+                blendWeight = clamp(shapedAlpha + occBias * 0.45, 0.0, 1.0);
+                // Artifact gate: combine the *relative* warp improvement with an *absolute* mismatch
+                // floor and a low-confidence penalty. Relying only on max(0, warpErr - rawErr*0.95)
+                // collapses to ~0 wherever the raw frames also disagree — i.e. exactly at occlusions
+                // and motion boundaries — so it never masked the ghosting those pixels produce.
+                mediump float absMismatch = max(0.0, warpErr - 0.05);
                 mediump float severeErr = max(0.0, warpErr - rawErr * 0.95);
-                occlusionMask = clamp((severeErr * 2.4 + (1.0 - confidence) * 0.22) * uArtifactMaskStrength, 0.0, 0.72);
+                occlusionMask = clamp(
+                    (absMismatch * 1.4 + severeErr * 1.6 + (1.0 - confidence) * 0.5) * uArtifactMaskStrength,
+                    0.0,
+                    0.85
+                );
+                // Hard low-confidence gate: an untrustworthy vector must never be warped at full
+                // weight, so force a fallback toward the nearest real frame in that case.
+                occlusionMask = max(occlusionMask, 1.0 - smoothstep(0.05, 0.16, confidence));
             } else {
                 mediump float divergence = flowSample.a;
                 occlusionMask = clamp(
@@ -546,6 +250,15 @@ object OpticalFlowShaders {
                     occlusionMask *= 0.40;
                 }
             }
+
+            // Hard, flow-agnostic safety gate: when warping the two interval endpoints produces
+            // frames that disagree MORE than the raw frames themselves, the motion vector is actively
+            // harming the picture — the classic signature of a wrong/aliased flow in repetitive or
+            // low-texture regions. Fall back to the real frames there regardless of the user's
+            // artifact-mask strength; this is what prevents a handful of catastrophic flow outliers
+            // from turning the whole picture into shredded noise.
+            mediump float hardRegression = max(0.0, warpErr - rawErr * 0.92);
+            occlusionMask = max(occlusionMask, smoothstep(0.0, 0.03, hardRegression));
 
             mediump vec3 mcfiColor = mix(warpedPrev, warpedCurr, blendWeight);
             mediump vec3 fallbackBlend = mix(rawPrev, rawCurr, shapedAlpha);
@@ -611,6 +324,182 @@ object OpticalFlowShaders {
             }
 
             gl_FragColor = vec4(finalColor, 1.0);
+        }
+    """
+
+    // Pass 6: Component-wise 3x3 median on the fused flow field (outlier rejection).
+    // This is the step the CPU estimator has always had (and why it stays clean) but the GPU path
+    // was missing. A confidence-weighted average (the fusion pass) does NOT reject outliers: one
+    // wild vector skews the average and shreds the warp. The median exchange network is ported
+    // verbatim from qshiqshi/obs-optical-flow (GPL-2.0 reference), which also applies it per level.
+    // Channel-wise median is valid on the encoded .rg because the bias/scale mapping is monotonic.
+    const val FLOW_MEDIAN_FS = """
+        precision highp float;
+        uniform sampler2D uFlowTex;
+        uniform highp vec2 uTexelSize;
+        uniform highp float uFlowBias;
+        uniform highp float uFlowScale;
+        uniform highp float uMaxFlowUv;
+        varying highp vec2 vTexCoord;
+
+        highp vec2 decodeFlow(highp vec2 raw) {
+            return ((raw - uFlowBias) / uFlowScale) * uMaxFlowUv;
+        }
+
+        void main() {
+            highp vec2 t = uTexelSize;
+            vec4 p0 = texture2D(uFlowTex, vTexCoord + vec2(-t.x, -t.y));
+            vec4 p1 = texture2D(uFlowTex, vTexCoord + vec2( 0.0, -t.y));
+            vec4 p2 = texture2D(uFlowTex, vTexCoord + vec2( t.x, -t.y));
+            vec4 p3 = texture2D(uFlowTex, vTexCoord + vec2(-t.x,  0.0));
+            vec4 p4 = texture2D(uFlowTex, vTexCoord);
+            vec4 p5 = texture2D(uFlowTex, vTexCoord + vec2( t.x,  0.0));
+            vec4 p6 = texture2D(uFlowTex, vTexCoord + vec2(-t.x,  t.y));
+            vec4 p7 = texture2D(uFlowTex, vTexCoord + vec2( 0.0,  t.y));
+            vec4 p8 = texture2D(uFlowTex, vTexCoord + vec2( t.x,  t.y));
+
+            // Divergence / field-smoothness measure from the raw neighbourhood, computed before the
+            // median reorders the samples. Written to .a so the present pass gets the same occlusion
+            // signal the CPU estimator provides (this is what removes thin edge halos / lag).
+            highp vec2 c = decodeFlow(p4.rg);
+            highp vec2 l = decodeFlow(p3.rg);
+            highp vec2 r = decodeFlow(p5.rg);
+            highp vec2 u = decodeFlow(p7.rg);
+            highp vec2 d = decodeFlow(p1.rg);
+            mediump float diverg = clamp(
+                (length(l - r) + length(u - d)) / max(uMaxFlowUv * 0.25, 0.0001), 0.0, 1.0);
+
+            vec4 tmp;
+            tmp = min(p1, p2); p2 = max(p1, p2); p1 = tmp;
+            tmp = min(p4, p5); p5 = max(p4, p5); p4 = tmp;
+            tmp = min(p7, p8); p8 = max(p7, p8); p7 = tmp;
+            tmp = min(p0, p1); p1 = max(p0, p1); p0 = tmp;
+            tmp = min(p3, p4); p4 = max(p3, p4); p3 = tmp;
+            tmp = min(p6, p7); p7 = max(p6, p7); p6 = tmp;
+            tmp = min(p1, p2); p2 = max(p1, p2); p1 = tmp;
+            tmp = min(p4, p5); p5 = max(p4, p5); p4 = tmp;
+            tmp = min(p7, p8); p8 = max(p7, p8); p7 = tmp;
+            tmp = min(p0, p3); p3 = max(p0, p3); p0 = tmp;
+            tmp = min(p5, p8); p8 = max(p5, p8); p5 = tmp;
+            tmp = min(p4, p7); p7 = max(p4, p7); p4 = tmp;
+            tmp = min(p3, p6); p6 = max(p3, p6); p3 = tmp;
+            tmp = min(p1, p4); p4 = max(p1, p4); p1 = tmp;
+            tmp = min(p2, p5); p5 = max(p2, p5); p2 = tmp;
+            tmp = min(p4, p7); p7 = max(p4, p7); p4 = tmp;
+            tmp = min(p4, p2); p2 = max(p4, p2); p4 = tmp;
+            tmp = min(p6, p4); p4 = max(p6, p4); p6 = tmp;
+            tmp = min(p4, p2); p2 = max(p4, p2); p4 = tmp;
+
+            gl_FragColor = vec4(p4.rgb, diverg);
+        }
+    """
+
+    // Pass A: pack the luma of both frames into one RGBA8 texture (R = prev, G = curr).
+    // Single-level block matching (below) is a direct GPU port of CpuMotionEstimator, which is the
+    // motion estimator that has always produced clean results.
+    const val LUMA_PACK_FS = """
+        precision mediump float;
+        uniform sampler2D uPrevFrame;
+        uniform sampler2D uCurrFrame;
+        varying highp vec2 vTexCoord;
+        mediump float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+        void main() {
+            mediump float a = luma(texture2D(uPrevFrame, vTexCoord).rgb);
+            mediump float b = luma(texture2D(uCurrFrame, vTexCoord).rgb);
+            gl_FragColor = vec4(a, b, 0.0, 1.0);
+        }
+    """
+
+    // Pass B: dense block-matching motion estimation — direct GPU port of CpuMotionEstimator.
+    // Dense 4x4-tap SAD, zero-motion static bias, Large/Small Diamond Search (LDSP/SDSP) and
+    // parabolic sub-pixel refinement, all per pixel. Output layout matches the 8-bit CPU flow
+    // (bias 0.5 / scale 0.5) so the same present-pass decode path can be reused.
+    const val BLOCK_MATCH_FS = """
+        precision highp float;
+        uniform sampler2D uLuma;
+        uniform highp vec2 uTexel;
+        uniform highp float uRadius;
+        uniform highp float uStaticBias;
+        uniform highp float uMaxFlowUv;
+        varying highp vec2 vTexCoord;
+
+        mediump float sadAt(highp vec2 uv, highp vec2 offsetPx) {
+            highp vec2 off = offsetPx * uTexel;
+            mediump float e = 0.0;
+            for (int j = 0; j < 4; j++) {
+                for (int i = 0; i < 4; i++) {
+                    highp vec2 o = vec2(float(i) - 1.5, float(j) - 1.5) * uTexel;
+                    highp vec2 t = clamp(uv + off + o, vec2(0.004), vec2(0.996));
+                    e += abs(texture2D(uLuma, uv + o).r - texture2D(uLuma, t).g);
+                }
+            }
+            return e;
+        }
+
+        void tryCand(highp vec2 uv, highp vec2 candPx, inout highp vec2 bestVec, inout mediump float bestErr) {
+            highp vec2 c = clamp(candPx, vec2(-uRadius), vec2(uRadius));
+            mediump float e = sadAt(uv, c);
+            if (e < bestErr) { bestErr = e; bestVec = c; }
+        }
+
+        void main() {
+            highp vec2 uv = vTexCoord;
+            highp vec2 best = vec2(0.0);
+            // Zero-motion baseline with a small static bias (matches the CPU estimator).
+            mediump float bestErr = sadAt(uv, vec2(0.0)) - uStaticBias;
+
+            // Coarse Large Diamond Search (LDSP), radius-2 steps covering the full search radius.
+            for (int iter = 0; iter < 9; iter++) {
+                highp vec2 c = best;
+                tryCand(uv, c + vec2( 0.0, -2.0), best, bestErr);
+                tryCand(uv, c + vec2( 2.0,  0.0), best, bestErr);
+                tryCand(uv, c + vec2( 1.0, -1.0), best, bestErr);
+                tryCand(uv, c + vec2( 0.0,  2.0), best, bestErr);
+                tryCand(uv, c + vec2(-1.0,  1.0), best, bestErr);
+                tryCand(uv, c + vec2(-2.0,  0.0), best, bestErr);
+                tryCand(uv, c + vec2(-1.0, -1.0), best, bestErr);
+                tryCand(uv, c + vec2( 1.0,  1.0), best, bestErr);
+                if (abs(best.x - c.x) < 0.001 && abs(best.y - c.y) < 0.001) break;
+            }
+
+            // Fine Small Diamond Search (SDSP).
+            highp vec2 c2 = best;
+            tryCand(uv, c2 + vec2( 0.0, -1.0), best, bestErr);
+            tryCand(uv, c2 + vec2( 1.0,  0.0), best, bestErr);
+            tryCand(uv, c2 + vec2( 0.0,  1.0), best, bestErr);
+            tryCand(uv, c2 + vec2(-1.0,  0.0), best, bestErr);
+
+            // Parabolic sub-pixel refinement along X and Y.
+            mediump float sL = sadAt(uv, best + vec2(-1.0, 0.0));
+            mediump float sR = sadAt(uv, best + vec2( 1.0, 0.0));
+            mediump float sU = sadAt(uv, best + vec2(0.0, -1.0));
+            mediump float sD = sadAt(uv, best + vec2(0.0,  1.0));
+            highp vec2 sub = vec2(0.0);
+            mediump float denomX = sL - 2.0 * bestErr + sR;
+            mediump float denomY = sU - 2.0 * bestErr + sD;
+            if (abs(denomX) > 0.0001) sub.x = clamp(0.5 * (sL - sR) / denomX, -0.5, 0.5);
+            if (abs(denomY) > 0.0001) sub.y = clamp(0.5 * (sU - sD) / denomY, -0.5, 0.5);
+            highp vec2 bestSub = best + sub;
+
+            // Second, half-pixel parabolic pass for finer sub-pixel alignment (kills the residual
+            // faint double-edge that reads as a "frame delay").
+            mediump float eC = sadAt(uv, bestSub);
+            mediump float eL = sadAt(uv, bestSub + vec2(-0.5, 0.0));
+            mediump float eR = sadAt(uv, bestSub + vec2( 0.5, 0.0));
+            mediump float eU = sadAt(uv, bestSub + vec2(0.0, -0.5));
+            mediump float eD = sadAt(uv, bestSub + vec2(0.0, 0.5));
+            highp vec2 sub2 = vec2(0.0);
+            mediump float denom2X = eL - 2.0 * eC + eR;
+            mediump float denom2Y = eU - 2.0 * eC + eD;
+            if (abs(denom2X) > 0.0001) sub2.x = clamp(0.5 * (eL - eR) / denom2X, -0.5, 0.5) * 0.5;
+            if (abs(denom2Y) > 0.0001) sub2.y = clamp(0.5 * (eU - eD) / denom2Y, -0.5, 0.5) * 0.5;
+            highp vec2 bestRefined = bestSub + sub2;
+
+            highp vec2 mvUv = bestRefined * uTexel;
+            highp vec2 normMv = clamp(mvUv / uMaxFlowUv, vec2(-1.0), vec2(1.0));
+            mediump float normErr = max(0.0, bestErr) / 16.0;
+            mediump float conf = clamp(1.0 - normErr * 3.5, 0.0, 1.0);
+            gl_FragColor = vec4(normMv * 0.5 + 0.5, conf, 0.5);
         }
     """
 }
