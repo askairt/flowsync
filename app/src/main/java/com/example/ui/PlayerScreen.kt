@@ -120,14 +120,14 @@ import com.example.data.SvpConfig
 import com.example.data.TargetFpsMode
 import com.example.data.VideoScaleMode
 import com.example.engine.SvpPlayerSurface
-import com.example.ui.theme.CarbonInk
-import com.example.ui.theme.CinemaOverlayGlass
-import com.example.ui.theme.CinemaOverlayInk
-import com.example.ui.theme.CinemaOverlayMuted
-import com.example.ui.theme.CinemaOverlayPill
-import com.example.ui.theme.CinemaSignalAccent
-import com.example.ui.theme.CinemaStageBlack
-import com.example.ui.theme.ForestSage
+import com.example.ui.theme.Ink
+import com.example.ui.theme.StageOverlayGlass
+import com.example.ui.theme.StageInkText
+import com.example.ui.theme.StageMutedText
+import com.example.ui.theme.StageOverlayPill
+import com.example.ui.theme.StageAccent
+import com.example.ui.theme.StageInk
+import com.example.ui.theme.StageGood
 import com.example.viewmodel.FlowSyncUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -327,7 +327,7 @@ fun PlayerScreen(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(CinemaStageBlack)
+            .background(StageInk)
     ) {
         // When entering fullscreen for a horizontal video while currently in portrait (or vice versa),
         // wait briefly (<=260ms) for WindowManager to finish rotating before resizing GLSurfaceView to
@@ -395,7 +395,7 @@ fun PlayerScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             // Child 0: Video Stage Container
             Box(
-                modifier = videoStageModifier.background(CinemaStageBlack)
+                modifier = videoStageModifier.background(StageInk)
             ) {
                 SvpPlayerSurface(
                     config = config,
@@ -513,21 +513,21 @@ fun PlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Surface(
-                            color = CinemaOverlayGlass,
+                            color = StageOverlayGlass,
                             shape = RoundedCornerShape(50),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
                         ) {
                             Text(
                                 text = "NATIVE ${telemetry.sourceFps.toInt()} FPS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk,
+                                color = StageInkText,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                         Surface(
-                            color = CinemaOverlayGlass,
+                            color = StageOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.6f))
+                            border = BorderStroke(1.dp, StageAccent.copy(alpha = 0.6f))
                         ) {
                             val flowBadgeFps = if (telemetry.outputFps >= 1f) {
                                 telemetry.outputFps.toInt()
@@ -537,7 +537,7 @@ fun PlayerScreen(
                             Text(
                                 text = "FLOWSYNC $flowBadgeFps FPS",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk,
+                                color = StageInkText,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -584,7 +584,7 @@ fun PlayerScreen(
                                     )
                                 } else null
                             ),
-                            color = CinemaOverlayInk,
+                            color = StageInkText,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                         )
@@ -607,9 +607,9 @@ fun PlayerScreen(
                                 onDismissResumeNotice()
                                 onSeekTo(0L)
                             },
-                            color = CinemaOverlayGlass,
+                            color = StageOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+                            border = BorderStroke(1.dp, StageAccent.copy(alpha = 0.55f)),
                             modifier = Modifier.testTag("resumed_from_pill")
                         ) {
                             Row(
@@ -620,13 +620,13 @@ fun PlayerScreen(
                                 Icon(
                                     imageVector = Icons.Filled.History,
                                     contentDescription = null,
-                                    tint = CinemaSignalAccent,
+                                    tint = StageAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "${stringResource(R.string.resumed_from_toast, formatTimestamp(resumedMs))} · Restart",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = CinemaOverlayInk,
+                                    color = StageInkText,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -638,7 +638,7 @@ fun PlayerScreen(
                 if (!isPip && uiState.manualZoom > 1.02f && !uiState.isResolving) {
                     Surface(
                         onClick = onResetZoomPan,
-                        color = CinemaOverlayGlass,
+                        color = StageOverlayGlass,
                         shape = RoundedCornerShape(50),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                         modifier = Modifier
@@ -654,13 +654,13 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.Filled.ZoomOutMap,
                                 contentDescription = null,
-                                tint = CinemaSignalAccent,
+                                tint = StageAccent,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = "${String.format(Locale.US, "%.1f", uiState.manualZoom)}× · Reset",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk,
+                                color = StageInkText,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -698,7 +698,7 @@ fun PlayerScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             CircularProgressIndicator(
-                                color = CinemaOverlayInk,
+                                color = StageInkText,
                                 strokeWidth = 2.5.dp,
                                 modifier = Modifier.size(34.dp)
                             )
@@ -709,7 +709,7 @@ fun PlayerScreen(
                                     stringResource(R.string.status_buffering)
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = CinemaOverlayInk
+                                color = StageInkText
                             )
                         }
                     }
@@ -901,7 +901,7 @@ private fun LiveTelemetryBadge(
     val isOff = config.targetFpsMode == TargetFpsMode.OFF
 
     Surface(
-        color = CinemaOverlayGlass,
+        color = StageOverlayGlass,
         shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = modifier.testTag("live_telemetry_hud")
@@ -917,9 +917,9 @@ private fun LiveTelemetryBadge(
                     .clip(CircleShape)
                     .background(
                         when {
-                            telemetry.sceneCutActive -> CinemaSignalAccent
-                            isOff -> CinemaOverlayMuted
-                            else -> ForestSage
+                            telemetry.sceneCutActive -> StageAccent
+                            isOff -> StageMutedText
+                            else -> StageGood
                         }
                     )
             )
@@ -931,17 +931,17 @@ private fun LiveTelemetryBadge(
                 },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = CinemaOverlayInk
+                color = StageInkText
             )
             Text(
                 text = telemetry.activeBackendLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = CinemaOverlayMuted
+                color = StageMutedText
             )
             Text(
                 text = String.format(Locale.US, "%.1fms", telemetry.flowComputeMs),
                 style = MaterialTheme.typography.labelSmall,
-                color = CinemaOverlayMuted
+                color = StageMutedText
             )
         }
     }
@@ -1014,7 +1014,7 @@ private fun PlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.cd_back),
-                    tint = CinemaOverlayInk
+                    tint = StageInkText
                 )
             }
 
@@ -1022,7 +1022,7 @@ private fun PlayerControlsOverlay(
                 Text(
                     text = media.title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = CinemaOverlayInk,
+                    color = StageInkText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1036,7 +1036,7 @@ private fun PlayerControlsOverlay(
                         }
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = CinemaOverlayMuted,
+                    color = StageMutedText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1047,7 +1047,7 @@ private fun PlayerControlsOverlay(
                 Box {
                     Surface(
                         onClick = { showQualityMenu = true },
-                        color = CinemaOverlayPill,
+                        color = StageOverlayPill,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.testTag("quality_selector_button")
@@ -1060,13 +1060,13 @@ private fun PlayerControlsOverlay(
                             Icon(
                                 imageVector = Icons.Filled.HighQuality,
                                 contentDescription = null,
-                                tint = CinemaOverlayInk,
+                                tint = StageInkText,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = media.qualityLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk
+                                color = StageInkText
                             )
                         }
                     }
@@ -1100,7 +1100,7 @@ private fun PlayerControlsOverlay(
                     Icon(
                         imageVector = Icons.Filled.Audiotrack,
                         contentDescription = stringResource(R.string.cd_audio_tracks),
-                        tint = if (hasMultiAudio) CinemaSignalAccent else CinemaOverlayInk
+                        tint = if (hasMultiAudio) StageAccent else StageInkText
                     )
                 }
                 DropdownMenu(
@@ -1182,7 +1182,7 @@ private fun PlayerControlsOverlay(
                     Icon(
                         imageVector = if (subtitlesActive) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
                         contentDescription = stringResource(R.string.cd_subtitles),
-                        tint = if (subtitlesActive) CinemaSignalAccent else CinemaOverlayInk
+                        tint = if (subtitlesActive) StageAccent else StageInkText
                     )
                 }
                 DropdownMenu(
@@ -1322,7 +1322,7 @@ private fun PlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                     contentDescription = stringResource(R.string.cd_open_queue),
-                    tint = if (uiState.upNextQueue.isNotEmpty()) CinemaSignalAccent else CinemaOverlayInk
+                    tint = if (uiState.upNextQueue.isNotEmpty()) StageAccent else StageInkText
                 )
             }
 
@@ -1334,7 +1334,7 @@ private fun PlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.Filled.PictureInPictureAlt,
                     contentDescription = stringResource(R.string.cd_enter_pip),
-                    tint = CinemaOverlayInk
+                    tint = StageInkText
                 )
             }
 
@@ -1346,7 +1346,7 @@ private fun PlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.Filled.Tune,
                     contentDescription = stringResource(R.string.cd_open_svp_settings),
-                    tint = if (!uiState.svpConfig.pictureTuning.isNeutral) CinemaSignalAccent else CinemaOverlayInk
+                    tint = if (!uiState.svpConfig.pictureTuning.isNeutral) StageAccent else StageInkText
                 )
             }
         }
@@ -1364,13 +1364,13 @@ private fun PlayerControlsOverlay(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(CinemaOverlayGlass)
+                        .background(StageOverlayGlass)
                         .testTag("queue_previous_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SkipPrevious,
                         contentDescription = stringResource(R.string.queue_previous),
-                        tint = if (uiState.hasPreviousInQueue) CinemaOverlayInk else CinemaOverlayMuted.copy(alpha = 0.45f),
+                        tint = if (uiState.hasPreviousInQueue) StageInkText else StageMutedText.copy(alpha = 0.45f),
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1381,13 +1381,13 @@ private fun PlayerControlsOverlay(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(CinemaOverlayGlass)
+                    .background(StageOverlayGlass)
                     .testTag("seek_back_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.Replay10,
                     contentDescription = stringResource(R.string.cd_seek_back),
-                    tint = CinemaOverlayInk,
+                    tint = StageInkText,
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -1397,13 +1397,13 @@ private fun PlayerControlsOverlay(
                 modifier = Modifier
                     .size(62.dp)
                     .clip(CircleShape)
-                    .background(CinemaOverlayInk)
+                    .background(StageInkText)
                     .testTag("play_pause_button")
             ) {
                 Icon(
                     imageVector = if (uiState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = stringResource(R.string.cd_play_pause),
-                    tint = CarbonInk,
+                    tint = Ink,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -1413,13 +1413,13 @@ private fun PlayerControlsOverlay(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(CinemaOverlayGlass)
+                    .background(StageOverlayGlass)
                     .testTag("seek_forward_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.Forward10,
                     contentDescription = stringResource(R.string.cd_seek_forward),
-                    tint = CinemaOverlayInk,
+                    tint = StageInkText,
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -1431,13 +1431,13 @@ private fun PlayerControlsOverlay(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(CinemaOverlayGlass)
+                        .background(StageOverlayGlass)
                         .testTag("queue_next_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = stringResource(R.string.queue_next),
-                        tint = if (uiState.hasNextInQueue) CinemaOverlayInk else CinemaOverlayMuted.copy(alpha = 0.45f),
+                        tint = if (uiState.hasNextInQueue) StageInkText else StageMutedText.copy(alpha = 0.45f),
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -1463,8 +1463,8 @@ private fun PlayerControlsOverlay(
                 },
                 valueRange = 0f..durationMs.toFloat(),
                 colors = SliderDefaults.colors(
-                    thumbColor = CinemaOverlayInk,
-                    activeTrackColor = CinemaSignalAccent,
+                    thumbColor = StageInkText,
+                    activeTrackColor = StageAccent,
                     inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                 ),
                 modifier = Modifier
@@ -1481,7 +1481,7 @@ private fun PlayerControlsOverlay(
                 Text(
                     text = "${formatTimestamp(displayPosMs)} / ${formatTimestamp(uiState.durationMs)}",
                     style = MaterialTheme.typography.labelMedium,
-                    color = CinemaOverlayInk,
+                    color = StageInkText,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
@@ -1498,7 +1498,7 @@ private fun PlayerControlsOverlay(
                     Box {
                         Surface(
                             onClick = { showScaleMenu = true },
-                            color = CinemaOverlayPill,
+                            color = StageOverlayPill,
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.testTag("scale_mode_button")
@@ -1511,13 +1511,13 @@ private fun PlayerControlsOverlay(
                                 Icon(
                                     imageVector = Icons.Filled.AspectRatio,
                                     contentDescription = stringResource(R.string.cd_scale_mode),
-                                    tint = CinemaOverlayInk,
+                                    tint = StageInkText,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = uiState.svpConfig.fullscreenScaleMode.shortLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = CinemaOverlayInk
+                                    color = StageInkText
                                 )
                             }
                         }
@@ -1555,7 +1555,7 @@ private fun PlayerControlsOverlay(
                     Box {
                         Surface(
                             onClick = { showSpeedMenu = true },
-                            color = CinemaOverlayPill,
+                            color = StageOverlayPill,
                             shape = RoundedCornerShape(6.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.testTag("playback_speed_button")
@@ -1563,7 +1563,7 @@ private fun PlayerControlsOverlay(
                             Text(
                                 text = "${uiState.playbackSpeed}×",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk,
+                                color = StageInkText,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -1590,7 +1590,7 @@ private fun PlayerControlsOverlay(
                         Icon(
                             imageVector = if (uiState.isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                             contentDescription = stringResource(R.string.cd_toggle_fullscreen),
-                            tint = CinemaOverlayInk
+                            tint = StageInkText
                         )
                     }
                 }
@@ -1609,7 +1609,7 @@ private fun DoubleTapSeekPill(
     val label = if (isForward) "+${absSeconds}s" else "-${absSeconds}s"
 
     Surface(
-        color = CinemaOverlayGlass,
+        color = StageOverlayGlass,
         shape = RoundedCornerShape(50),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
         modifier = modifier.testTag("double_tap_seek_feedback")
@@ -1623,7 +1623,7 @@ private fun DoubleTapSeekPill(
                 Icon(
                     imageVector = Icons.Filled.FastRewind,
                     contentDescription = null,
-                    tint = CinemaOverlayInk,
+                    tint = StageInkText,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1631,13 +1631,13 @@ private fun DoubleTapSeekPill(
                 text = label,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = CinemaOverlayInk
+                color = StageInkText
             )
             if (isForward) {
                 Icon(
                     imageVector = Icons.Filled.FastForward,
                     contentDescription = null,
-                    tint = CinemaOverlayInk,
+                    tint = StageInkText,
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -1663,7 +1663,7 @@ private fun GestureLevelHud(
     }
 
     Surface(
-        color = CinemaOverlayGlass,
+        color = StageOverlayGlass,
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
         modifier = modifier.testTag("gesture_volume_brightness_hud")
@@ -1682,19 +1682,19 @@ private fun GestureLevelHud(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = CinemaOverlayInk,
+                    tint = StageInkText,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
                     text = "${stringResource(labelRes)} $percent%",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = CinemaOverlayInk
+                    color = StageInkText
                 )
             }
             LinearProgressIndicator(
                 progress = { clamped },
-                color = CinemaSignalAccent,
+                color = StageAccent,
                 trackColor = Color.White.copy(alpha = 0.22f),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1715,7 +1715,7 @@ private fun EmptyVideoStageOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CinemaStageBlack),
+            .background(StageInk),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1726,12 +1726,12 @@ private fun EmptyVideoStageOverlay(
             Text(
                 text = if (!errorMessage.isNullOrBlank()) "Playback Interrupted" else "No Active Video",
                 style = MaterialTheme.typography.titleMedium,
-                color = if (!errorMessage.isNullOrBlank()) CinemaSignalAccent else CinemaOverlayInk
+                color = if (!errorMessage.isNullOrBlank()) StageAccent else StageInkText
             )
             Text(
                 text = errorMessage ?: "Pick a showcase film, paste a URL, or open a local video file to begin.",
                 style = MaterialTheme.typography.bodySmall,
-                color = CinemaOverlayMuted,
+                color = StageMutedText,
                 textAlign = TextAlign.Center,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
@@ -1744,8 +1744,8 @@ private fun EmptyVideoStageOverlay(
                     Button(
                         onClick = onOpenYouTubeVerify,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = CinemaOverlayInk,
-                            contentColor = CarbonInk
+                            containerColor = StageInkText,
+                            contentColor = Ink
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("empty_stage_verify_youtube_button")
@@ -1762,8 +1762,8 @@ private fun EmptyVideoStageOverlay(
                     Button(
                         onClick = onGoHome,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = CinemaOverlayInk,
-                            contentColor = CarbonInk
+                            containerColor = StageInkText,
+                            contentColor = Ink
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("empty_stage_home_button")

@@ -62,8 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.QueueMediaItem
 import com.example.data.SubtitleStyleConfig
-import com.example.ui.theme.CinemaOverlayInk
-import com.example.ui.theme.CinemaStageBlack
+import com.example.ui.theme.StageInkText
+import com.example.ui.theme.StageInk
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -132,7 +132,7 @@ internal fun SubtitleSyncStyleSheet(
                 .fillMaxWidth()
                 .height(92.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(CinemaStageBlack)
+                .background(StageInk)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
@@ -155,7 +155,7 @@ internal fun SubtitleSyncStyleSheet(
                             )
                         } else null
                     ),
-                    color = CinemaOverlayInk,
+                    color = StageInkText,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )

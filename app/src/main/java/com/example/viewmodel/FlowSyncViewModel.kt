@@ -84,7 +84,7 @@ enum class AppTab { HOME, PLAYER, ENGINE }
 
 data class FlowSyncUiState(
     val activeTab: AppTab = AppTab.HOME,
-    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val urlInput: String = "",
     val svpConfig: SvpConfig = SvpConfig(),
     val gpuCapabilities: GpuCapabilities = GpuCapabilities(),

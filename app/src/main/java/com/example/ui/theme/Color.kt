@@ -2,47 +2,51 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Clean-Room Optical Studio Palette (Warm Alabaster, Carbon Ink, Signal Vermilion — Zero Neon)
-val AlabasterCanvas = Color(0xFFF6F5F0)
-val StudioPaper = Color(0xFFFFFFFF)
-val LimestoneWell = Color(0xFFEDEBE4)
-val StoneContainer = Color(0xFFE4E1D8)
-val StoneContainerHigh = Color(0xFFDAD6CB)
+// FlowSync Ink palette.
+//
+// Dark-first, the way the rest of the product family reads: one near-black
+// canvas, quiet surfaces a step above it, and a single cool accent family
+// instead of the four loud hues the app used to carry. Keeping the accent
+// space small is what lets the video and the glass surfaces stay the focus.
 
-val HairlineRule = Color(0xFFE2DFD7)
-val StrongRule = Color(0xFFCBC7BC)
+/** Accents. One cool family; [BitBlue] leads, the rest are sparing highlights. */
+val BitBlue = Color(0xFF5B8CFF)
+val BitCyan = Color(0xFF22D3EE)
+val BitViolet = Color(0xFFA78BFA)
+val BitMagenta = Color(0xFFFF4D8D)
+val BitBlueDim = Color(0xFF22315E)
+val BitGreen = Color(0xFF34D399)
 
-val CarbonInk = Color(0xFF151618)
-val GraphiteInk = Color(0xFF5A5D64)
-val MutedInk = Color(0xFF83868D)
+/** Surfaces, dark-first. */
+val Ink = Color(0xFF0B0D12)
+val InkSurface = Color(0xFF12141A)
+val InkSurfaceVariant = Color(0xFF1A1D26)
+val InkOutline = Color(0xFF2A2E3A)
 
-// Single Signature Editorial Accent (Leica / Braun Signal Vermilion)
-val SignalVermilion = Color(0xFFD84A27)
-val SignalVermilionDark = Color(0xFFB33819)
-val SignalVermilionTint = Color(0xFFFAEAE4)
-val SignalVermilionInk = Color(0xFF6B1E0B)
+/** Text on the dark surfaces. */
+val CloudWhite = Color(0xFFE6E9F0)
+val CloudMuted = Color(0xFF9AA0AE)
+val CloudFaint = Color(0xFF5F6675)
 
-// Architectural Secondary & Status Tones (Calm, Desaturated, Zero Neon)
-val PrecisionSlate = Color(0xFF2B3540)
-val PrecisionSlateTint = Color(0xFFE6EAEF)
-val ForestSage = Color(0xFF2B6E52)
-val ForestSageTint = Color(0xFFE4F0EA)
-val DeepBrick = Color(0xFFB53226)
-val DeepBrickTint = Color(0xFFFAE8E6)
+/**
+ * Player stage tokens.
+ *
+ * Playback is always dark regardless of the app theme: these sit over live
+ * video, so they are fixed translucent inks rather than scheme colors.
+ */
+val StageInk = Ink
+val StageOverlayGlass = Color(0xC4121418)
+val StageOverlayPill = Color(0xCC181A1F)
+val StageInkText = CloudWhite
+val StageMutedText = Color(0xFFB7B6B0)
+val StageAccent = BitCyan
+val StageGood = BitGreen
 
-// Matte Cinema Stage Tokens (Used exclusively over live video playback)
-val CinemaStageBlack = Color(0xFF0A0B0D)
-val CinemaOverlayGlass = Color(0xC4121418)
-val CinemaOverlayPill = Color(0xCC181A1F)
-val CinemaOverlayInk = Color(0xFFF6F5F0)
-val CinemaOverlayMuted = Color(0xFFB7B6B0)
-val CinemaSignalAccent = Color(0xFFE65A35)
-
-// Optional Matte Charcoal Dark Theme Tokens (Non-Neon)
-val CharcoalCanvas = Color(0xFF121211)
-val CharcoalSurface = Color(0xFF1A1A18)
-val CharcoalWell = Color(0xFF23221F)
-val CharcoalContainerHigh = Color(0xFF2C2B27)
-val CharcoalRule = Color(0xFF34332E)
-val CharcoalInk = Color(0xFFF2F0EA)
-val CharcoalMutedInk = Color(0xFFA3A098)
+/** The light counterpart of the palette, for the explicit light theme. */
+val DayCanvas = Color(0xFFF4F5F8)
+val DaySurface = Color(0xFFFFFFFF)
+val DaySurfaceVariant = Color(0xFFE9EBF0)
+val DayOutline = Color(0xFFD8DCE4)
+val DayText = Color(0xFF14161C)
+val DayTextMuted = Color(0xFF5A6172)
+val BitBlueDeep = Color(0xFF3B6FE0)

@@ -79,8 +79,8 @@ import com.example.data.QueueMediaItem
 import com.example.data.RecentStreamItem
 import com.example.data.StreamSourceType
 import com.example.data.VideoProgressEntry
-import com.example.ui.theme.CinemaOverlayGlass
-import com.example.ui.theme.CinemaOverlayInk
+import com.example.ui.theme.StageOverlayGlass
+import com.example.ui.theme.StageInkText
 import com.example.ui.theme.LocalFlowSyncDarkTheme
 import com.example.viewmodel.FlowSyncUiState
 import java.util.Locale
@@ -800,7 +800,7 @@ private fun EditorialStreamCard(
                 // Queue (+) floating micro-action
                 Surface(
                     onClick = onEnqueue,
-                    color = CinemaOverlayGlass,
+                    color = StageOverlayGlass,
                     shape = CircleShape,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -812,7 +812,7 @@ private fun EditorialStreamCard(
                         Icon(
                             imageVector = Icons.Filled.Add,
                             contentDescription = stringResource(R.string.cd_add_to_queue),
-                            tint = CinemaOverlayInk,
+                            tint = StageInkText,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -820,7 +820,7 @@ private fun EditorialStreamCard(
 
                 // Minimal floating metadata badge
                 Surface(
-                    color = CinemaOverlayGlass,
+                    color = StageOverlayGlass,
                     shape = RoundedCornerShape(50),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -829,7 +829,7 @@ private fun EditorialStreamCard(
                     Text(
                         text = "${stream.sourceFpsBadge} · ${stream.resolutionBadge}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CinemaOverlayInk,
+                        color = StageInkText,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }

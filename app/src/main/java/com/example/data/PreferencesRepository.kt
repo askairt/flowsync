@@ -107,7 +107,7 @@ class PreferencesRepository(private val context: Context) {
     val themeModeFlow: Flow<AppThemeMode> = context.flowSyncDataStore.data.map { prefs ->
         prefs[Keys.THEME_MODE]?.let { name ->
             AppThemeMode.entries.find { it.name == name }
-        } ?: AppThemeMode.SYSTEM
+        } ?: AppThemeMode.DARK
     }
 
     suspend fun saveThemeMode(mode: AppThemeMode) {
