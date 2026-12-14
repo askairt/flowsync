@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -18,20 +19,12 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -52,6 +45,10 @@ import com.example.data.ResolvedMedia
 import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.VideoScaleMode
+import com.example.ui.components.AppGlassNav
+import com.example.ui.components.GlassNavItem
+import com.example.ui.components.appBackdrop
+import com.example.ui.components.rememberAppBackdrop
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.FlowSyncUiState
 
@@ -134,6 +131,21 @@ fun FlowSyncApp(
         val useNavRail = maxWidth >= 600.dp
         val showChrome = !uiState.isFullscreen && !uiState.isInPictureInPicture
 
+        val navItems = NAV_ITEMS.map { item ->
+            GlassNavItem(
+                label = stringResource(item.labelRes),
+                icon = item.unselectedIcon,
+                selectedIcon = item.selectedIcon,
+                tag = item.tag
+            )
+        }
+        val activeIndex = NAV_ITEMS.indexOfFirst { it.tab == uiState.activeTab }.coerceAtLeast(0)
+        val navBackdrop = rememberAppBackdrop()
+        // Sample the page behind the pill only when it can show through. Wrapping
+        // the live video surface in a graphics layer is never worth the risk, so
+        // the player tab falls back to the flat frosted surface.
+        val sampleNavBackdrop = showChrome && uiState.activeTab != AppTab.PLAYER
+
         // Single unified Scaffold keeps ActiveTabContent (and SvpPlayerSurface / GLSurfaceView)
         // in the exact same composition slot across portrait, landscape, fullscreen, and PiP transitions,
         // preventing MediaCodecVideoRenderer surface tear-down crashes (ERROR_CODE_DECODING_FAILED).
@@ -146,44 +158,19 @@ fun FlowSyncApp(
             },
             bottomBar = {
                 if (showChrome && !useNavRail) {
-                    Column {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        AppGlassNav(
+                            items = navItems,
+                            activeIndex = activeIndex,
+                            onSelect = { onSelectTab(NAV_ITEMS[it].tab) },
+                            modifier = Modifier.fillMaxWidth(),
+                            backdrop = if (sampleNavBackdrop) navBackdrop else null
                         )
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp
-                        ) {
-                            NAV_ITEMS.forEach { item ->
-                                val selected = uiState.activeTab == item.tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { onSelectTab(item.tab) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = stringResource(item.labelRes)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = stringResource(item.labelRes),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                    ),
-                                    modifier = Modifier.testTag(item.tag)
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -194,41 +181,15 @@ fun FlowSyncApp(
                     .padding(innerPadding)
             ) {
                 if (showChrome && useNavRail) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        NAV_ITEMS.forEach { item ->
-                            val selected = uiState.activeTab == item.tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { onSelectTab(item.tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(item.labelRes),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                ),
-                                modifier = Modifier.testTag(item.tag)
-                            )
-                        }
-                    }
-                    VerticalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
+                    AppGlassNav(
+                        items = navItems,
+                        activeIndex = activeIndex,
+                        onSelect = { onSelectTab(NAV_ITEMS[it].tab) },
+                        backdrop = if (sampleNavBackdrop) navBackdrop else null,
+                        vertical = true,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .padding(12.dp)
                     )
                 }
 
@@ -238,6 +199,7 @@ fun FlowSyncApp(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .then(if (sampleNavBackdrop) Modifier.appBackdrop(navBackdrop) else Modifier)
                     ) {
                         ActiveTabContent(
                             uiState = uiState,
