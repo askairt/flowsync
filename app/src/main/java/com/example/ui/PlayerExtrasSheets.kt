@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.SmoothCornerShape
 import com.example.R
 import com.example.data.QueueMediaItem
 import com.example.data.SubtitleStyleConfig
@@ -131,7 +132,7 @@ internal fun SubtitleSyncStyleSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(92.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(SmoothCornerShape(16.dp))
                 .background(StageInk)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.BottomCenter
@@ -139,7 +140,7 @@ internal fun SubtitleSyncStyleSheet(
             val previewBackdrop = Color.Black.copy(alpha = style.backdropOpacity.coerceIn(0f, 0.95f))
             Surface(
                 color = previewBackdrop,
-                shape = RoundedCornerShape(8.dp)
+                shape = SmoothCornerShape(8.dp)
             ) {
                 Text(
                     text = "Motion-compensated cinema subtitles.",
@@ -191,7 +192,7 @@ internal fun SubtitleSyncStyleSheet(
                         onClick = {
                             onUpdateSubtitleStyle { it.copy(delayMs = it.delayMs + delta) }
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = SmoothCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -363,7 +364,7 @@ internal fun UpNextQueueSheet(
         // Auto-advance & Add Files strip
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-            shape = RoundedCornerShape(14.dp),
+            shape = SmoothCornerShape(14.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -404,7 +405,7 @@ internal fun UpNextQueueSheet(
         ) {
             Button(
                 onClick = onPickLocalPlaylist,
-                shape = RoundedCornerShape(12.dp),
+                shape = SmoothCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.onSurface,
                     contentColor = MaterialTheme.colorScheme.surface
@@ -424,7 +425,7 @@ internal fun UpNextQueueSheet(
 
             Surface(
                 onClick = onPlayShowcaseQueue,
-                shape = RoundedCornerShape(12.dp),
+                shape = SmoothCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
@@ -455,7 +456,7 @@ internal fun UpNextQueueSheet(
         if (queue.isEmpty()) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                shape = RoundedCornerShape(16.dp),
+                shape = SmoothCornerShape(16.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -500,7 +501,7 @@ internal fun UpNextQueueSheet(
                         } else {
                             MaterialTheme.colorScheme.surface
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SmoothCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,
                             if (isCurrent) {

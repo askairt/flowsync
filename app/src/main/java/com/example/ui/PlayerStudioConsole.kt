@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.SmoothCornerShape
 import com.example.R
 import com.example.data.ArtifactMasking
 import com.example.data.ComputeBackend
@@ -95,7 +96,7 @@ internal fun PortraitStudioConsole(
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = SmoothCornerShape(16.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -115,7 +116,7 @@ internal fun PortraitStudioConsole(
                                     containerColor = MaterialTheme.colorScheme.onSurface,
                                     contentColor = MaterialTheme.colorScheme.surface
                                 ),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = SmoothCornerShape(12.dp),
                                 modifier = Modifier.testTag("error_banner_verify_youtube_button")
                             ) {
                                 Icon(
@@ -135,7 +136,7 @@ internal fun PortraitStudioConsole(
         // 1. Live Optical Telemetry Instrument Card
         item {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = SmoothCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
@@ -264,7 +265,7 @@ internal fun PortraitStudioConsole(
                         val selected = config.targetFpsMode == mode
                         Surface(
                             onClick = { onUpdateSvpConfig { it.copy(targetFpsMode = mode) } },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = SmoothCornerShape(12.dp),
                             color = if (selected) {
                                 MaterialTheme.colorScheme.onSurface
                             } else {
@@ -306,7 +307,7 @@ internal fun PortraitStudioConsole(
                 )
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SmoothCornerShape(14.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -320,7 +321,7 @@ internal fun PortraitStudioConsole(
                             val selected = config.computeBackend == backend
                             Surface(
                                 onClick = { onUpdateSvpConfig { it.copy(computeBackend = backend) } },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = SmoothCornerShape(10.dp),
                                 color = if (selected) {
                                     MaterialTheme.colorScheme.surface
                                 } else {
@@ -418,7 +419,7 @@ private fun QuickToggleTile(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
+        shape = SmoothCornerShape(14.dp),
         color = if (active) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -493,7 +494,7 @@ private fun FpsSparklineChart(
 
     Canvas(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(SmoothCornerShape(12.dp))
             .background(wellColor)
     ) {
         val w = size.width

@@ -62,6 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MimeTypes
+import com.example.ui.theme.SmoothCornerShape
 import com.example.R
 import com.example.data.QualityOption
 import com.example.data.ResolvedMedia
@@ -193,7 +194,7 @@ fun YouTubeSignInDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = SmoothCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier
@@ -268,7 +269,7 @@ fun YouTubeSignInDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = SmoothCornerShape(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -299,7 +300,7 @@ fun YouTubeSignInDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = SmoothCornerShape(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -328,7 +329,7 @@ fun YouTubeSignInDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = SmoothCornerShape(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -504,7 +505,7 @@ fun YouTubeSignInDialog(
                                 containerColor = MaterialTheme.colorScheme.onSurface,
                                 contentColor = MaterialTheme.colorScheme.surface
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = SmoothCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1.3f)
                                 .height(48.dp)
@@ -526,7 +527,7 @@ fun YouTubeSignInDialog(
                             YouTubeCookieStore.flushCookies()
                             onCookiesSavedRetry()
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = SmoothCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .weight(1f)

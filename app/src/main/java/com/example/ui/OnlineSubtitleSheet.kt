@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.theme.SmoothCornerShape
 import com.example.R
 import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
@@ -127,7 +128,7 @@ fun OnlineSubtitleSheetContent(
         // Tactile Segmented Switcher (OpenSubtitles v3 vs Direct URL)
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(14.dp),
+            shape = SmoothCornerShape(14.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -169,7 +170,7 @@ fun OnlineSubtitleSheetContent(
                         Surface(
                             onClick = { onLoadOnlineSubtitle(sub) },
                             enabled = !uiState.isDownloadingOnlineSubtitle,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = SmoothCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.tertiaryContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f)),
                             modifier = Modifier.testTag("yt_caption_chip_${sub.id}")
@@ -201,7 +202,7 @@ fun OnlineSubtitleSheetContent(
         if (!uiState.onlineSubtitleError.isNullOrBlank()) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(12.dp),
+                shape = SmoothCornerShape(12.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -230,7 +231,7 @@ fun OnlineSubtitleSheetContent(
                     keyboardActions = KeyboardActions(onSearch = {
                         if (searchQuery.isNotBlank()) onSearchTitles(searchQuery)
                     }),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SmoothCornerShape(14.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedBorderColor = Color.Transparent,
@@ -249,7 +250,7 @@ fun OnlineSubtitleSheetContent(
                         containerColor = MaterialTheme.colorScheme.onSurface,
                         contentColor = MaterialTheme.colorScheme.surface
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SmoothCornerShape(14.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     modifier = Modifier.testTag("online_subtitle_search_button")
                 ) {
@@ -312,7 +313,7 @@ fun OnlineSubtitleSheetContent(
                 if (selected.type.equals("series", ignoreCase = true)) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = SmoothCornerShape(14.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -332,7 +333,7 @@ fun OnlineSubtitleSheetContent(
                                     contentColor = MaterialTheme.colorScheme.surface
                                 ),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = SmoothCornerShape(10.dp),
                                 modifier = Modifier.testTag("online_sub_fetch_episode_button")
                             ) {
                                 Text("Fetch", style = MaterialTheme.typography.labelLarge)
@@ -351,7 +352,7 @@ fun OnlineSubtitleSheetContent(
                             val isSel = languageFilter == lang
                             Surface(
                                 onClick = { languageFilter = lang },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = SmoothCornerShape(10.dp),
                                 color = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(
                                     1.dp,
@@ -384,7 +385,7 @@ fun OnlineSubtitleSheetContent(
                         Surface(
                             onClick = { onLoadOnlineSubtitle(sub) },
                             enabled = !uiState.isDownloadingOnlineSubtitle,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SmoothCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.background,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
@@ -446,7 +447,7 @@ fun OnlineSubtitleSheetContent(
                                 episode = 1
                                 onSelectMatch(match, 1, 1)
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SmoothCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.background,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
@@ -490,7 +491,7 @@ fun OnlineSubtitleSheetContent(
             } else {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = SmoothCornerShape(14.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -510,7 +511,7 @@ fun OnlineSubtitleSheetContent(
                 label = { Text("Subtitle File URL (.srt, .vtt, .ass, .zip)") },
                 placeholder = { Text("https://example.com/subtitles.srt") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = SmoothCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                     unfocusedBorderColor = Color.Transparent,
@@ -528,7 +529,7 @@ fun OnlineSubtitleSheetContent(
                 label = { Text("Display Label (optional)") },
                 placeholder = { Text("English SRT") },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = SmoothCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                     unfocusedBorderColor = Color.Transparent,
@@ -546,7 +547,7 @@ fun OnlineSubtitleSheetContent(
                     containerColor = MaterialTheme.colorScheme.onSurface,
                     contentColor = MaterialTheme.colorScheme.surface
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = SmoothCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)
@@ -574,7 +575,7 @@ private fun SegmentedTabButton(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
+        shape = SmoothCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
         border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         modifier = modifier.testTag(tag)
