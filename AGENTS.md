@@ -50,9 +50,11 @@ This document gives AI coding agents everything needed to safely understand, mod
 - `SvpPlayerSurface` uses `GLSurfaceView.RENDERMODE_WHEN_DIRTY` driven by `Choreographer.FrameCallback`. Do **not** switch back to `RENDERMODE_CONTINUOUSLY`, or selecting `60 FPS` / `2× Source` will still burn GPU frames at the panel's max `120 Hz`.
 - Target Hz selection uses `TargetFpsMode.selectBestDisplayHz` (within `±2.5 Hz`) paired across both `Surface.setFrameRate` (in `SvpPlayerSurface`) and `window.attributes.preferredDisplayModeId` (in `MainActivity`).
 
-### D. OpenGL ES / Emulator EGL Stability
-- `SvpGlRenderer.kt` checks `supportsGles3` and skips `RGBA16F` half-float probing when `GL_RENDERER` indicates an emulator/software GPU (`Android Emulator`, `SwiftShader`, `llvmpipe`, `ANGLE`), falling back cleanly to `RGBA8` (`PYR_LEVELS = 3`, `uFlowBias`/`uFlowScale` packing).
+### D. OpenGL ES / Emulator EGL Stability & Flow Pipeline
+- `SvpGlRenderer.kt` + `OpticalFlowShaders.kt` run a single-level dense GPU block matcher (`160×90`) pinned to 8-bit `RGBA` flow textures (matching `CpuMotionEstimator` precision), with a 3×3 median + divergence pass feeding the MCFI present shader.
+- If any GPU flow shader fails to link, `SvpGlRenderer` automatically falls back to `CpuMotionEstimator`.
 - Avoid querying exotic EGL attributes or creating FBO float attachments without checking extensions on virtualized GPUs (prevents `eglQueryContext EGL_BAD_ATTRIBUTE` spam and black frames).
+- `FlowSyncBenchmark.kt` benchmarks `CpuMotionEstimator` directly (representative of the shared block-matching model) rather than a separate offscreen EGL path.
 
 ### E. Anti-403 YouTube & Sample Stream Pipeline
 - Every YouTube `googlevideo.com` URL includes a `c=` client param (`ANDROID_VR`, `IOS`, `ANDROID`, `WEB`, etc.). `NewPipeYouTubeExtractor.buildHeadersForStreamUrl` matches the exact `User-Agent` per stream URL, and `FlowSyncViewModel.startExoPlayerWithMedia` builds **separate** `OkHttpDataSource` factories when video and audio URLs originate from different `c=` clients. Preserve this per-track header split.
