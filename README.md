@@ -1,4 +1,12 @@
-# FlowSync — Real-Time SVP Optical Flow Video Player for Android
+<p align="center">
+  <img src="app/src/main/res/drawable/ic_flowsync_fg_1797040282630.webp" alt="FlowSync App Icon" width="128" />
+</p>
+
+<h1 align="center">FlowSync</h1>
+
+<p align="center">
+  <strong>Real-Time SVP Optical Flow Video Player for Android</strong>
+</p>
 
 **FlowSync** (`com.aistudio.flowsync.xvmkqr`) is an Android Kotlin + Jetpack Compose video player featuring real-time, SmoothVideo Project (SVP)-inspired **Motion-Compensated Frame Interpolation (MCFI)** from native 24/30 FPS up to 60–144 FPS using OpenGL ES 3.0 shaders and a multi-core CPU fallback engine.
 
