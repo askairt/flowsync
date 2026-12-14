@@ -12,6 +12,7 @@ package com.example.ui.glass.effects
 import androidx.annotation.FloatRange
 import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.util.fastCoerceAtMost
@@ -29,6 +30,13 @@ fun BackdropEffectScope.lens(
 ) {
     if (!isRuntimeShaderSupported()) return
     if (refractionHeight <= 0f || refractionAmount <= 0f) return
+
+    // Vendored change: drawBackdrop evaluates the effect chain once on attach,
+    // before the node has been measured, so the scope size is still unspecified.
+    // Reading width/height/minDimension on an unspecified Size throws, so compare
+    // the value class directly (no getter). Skip until the first draw, which
+    // re-applies the chain with real dimensions.
+    if (size == Size.Unspecified) return
 
     if (padding > 0f) {
         padding = (padding - refractionHeight).fastCoerceAtLeast(0f)
