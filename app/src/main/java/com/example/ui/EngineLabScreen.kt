@@ -1,11 +1,10 @@
 package com.example.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -23,14 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,6 +53,14 @@ import com.example.data.MotionVectorGrid
 import com.example.data.SvpConfig
 import com.example.data.SvpProfile
 import com.example.data.TargetFpsMode
+import com.example.ui.components.Chip
+import com.example.ui.components.GlassButton
+import com.example.ui.components.Pressable
+import com.example.ui.components.PrimaryButton
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.glassSurface
+import com.example.ui.theme.BitCyan
+import com.example.ui.theme.SmoothCornerShape
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -91,21 +91,28 @@ fun EngineLabScreen(
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // 1. Editorial Header
+            // Masthead: a quiet title block instead of the old kicker eyebrow, so the
+            // screen opens on content rather than chrome.
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "CALIBRATION LAB",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Optical Flow Studio",
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(BitCyan)
+                        )
+                        Text(
+                            text = "Optical Flow Studio",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
                     Text(
                         text = "Precision motion estimation, frame pacing, and cadence tuning across CPU and GPU pipelines.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -114,12 +121,12 @@ fun EngineLabScreen(
                 }
             }
 
-            // 2. Architectural Hardware Spec Sheet
+            // Detected hardware: the one frosted card, so the machine's identity reads as glass.
             item {
                 HardwareSpecCard(capabilities = capabilities)
             }
 
-            // 2a. On-Device GPU Benchmark & Auto-Tuner
+            // On-device GPU benchmark and auto-tuner.
             item {
                 GpuBenchmarkCard(
                     isRunning = isBenchmarkRunning,
@@ -131,157 +138,99 @@ fun EngineLabScreen(
                 )
             }
 
-            // 2b. Appearance Theme Selector (System / Light / Dark)
+            // Appearance theme selector (System / Light / Dark).
             item {
-                LabSection(
-                    kicker = "APPEARANCE",
-                    title = stringResource(R.string.label_appearance)
+                LabGroup(
+                    title = stringResource(R.string.label_appearance),
+                    subtitle = "Light, dark, or follow the Android system setting."
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    FlowRow(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                AppThemeMode.entries.forEach { mode ->
-                                    val selected = themeMode == mode
-                                    val icon = when (mode) {
-                                        AppThemeMode.SYSTEM -> Icons.Filled.BrightnessAuto
-                                        AppThemeMode.LIGHT -> Icons.Filled.LightMode
-                                        AppThemeMode.DARK -> Icons.Filled.DarkMode
-                                    }
-                                    Surface(
-                                        onClick = { onSetThemeMode(mode) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                                        border = if (selected) {
-                                            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                        } else null,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("theme_mode_${mode.name.lowercase()}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (selected) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(modifier = Modifier.size(6.dp))
-                                            Text(
-                                                text = mode.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        AppThemeMode.entries.forEach { mode ->
+                            SelectPill(
+                                label = mode.label,
+                                selected = themeMode == mode,
+                                onClick = { onSetThemeMode(mode) },
+                                tag = "theme_mode_${mode.name.lowercase()}"
+                            )
                         }
-                        Text(
-                            text = "Switches between Clean-Room Alabaster (Light) and Matte Charcoal Darkroom (Dark), or follows your Android system setting.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                }
+            }
+
+            // Compute engine and threading.
+            item {
+                LabGroup(
+                    title = stringResource(R.string.label_compute_backend),
+                    subtitle = "Motion-estimation pipeline and CPU worker allocation."
+                ) {
+                    ComputeBackend.entries.forEachIndexed { index, backend ->
+                        val selected = config.computeBackend == backend
+                        val badgeLabel = when {
+                            backend == ComputeBackend.AUTO_HYBRID -> "SMART"
+                            backend == capabilities.recommendedBackend -> "OPTIMAL"
+                            else -> null
+                        }
+                        SelectableOptionRow(
+                            title = backend.label,
+                            subtitle = backend.description,
+                            badge = badgeLabel,
+                            selected = selected,
+                            onClick = { onUpdateConfig { it.copy(computeBackend = backend) } },
+                            tag = "backend_${backend.name.lowercase()}"
+                        )
+                        if (index < ComputeBackend.entries.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CPU Optical Flow Worker Threads",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${config.cpuThreads} / ${capabilities.cpuCores} CORES",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BitCyan
+                            )
+                        }
+                        Slider(
+                            value = config.cpuThreads.toFloat(),
+                            onValueChange = { v ->
+                                onUpdateConfig { it.copy(cpuThreads = v.roundToInt().coerceAtLeast(1)) }
+                            },
+                            valueRange = 1f..capabilities.cpuCores.coerceAtLeast(2).toFloat(),
+                            steps = (capabilities.cpuCores - 2).coerceAtLeast(0),
+                            colors = cleanSliderColors(),
+                            modifier = Modifier.testTag("cpu_threads_slider")
                         )
                     }
                 }
             }
 
-            // 3. Compute Engine & Threading
+            // Target frame rate pacing.
             item {
-                LabSection(
-                    kicker = "COMPUTE ENGINE",
-                    title = stringResource(R.string.label_compute_backend)
-                ) {
-                    Column {
-                        ComputeBackend.entries.forEachIndexed { index, backend ->
-                            val selected = config.computeBackend == backend
-                            val badgeLabel = when {
-                                backend == ComputeBackend.AUTO_HYBRID -> "SMART"
-                                backend == capabilities.recommendedBackend -> "OPTIMAL"
-                                else -> null
-                            }
-                            SelectableOptionRow(
-                                title = backend.label,
-                                subtitle = backend.description,
-                                badge = badgeLabel,
-                                selected = selected,
-                                onClick = { onUpdateConfig { it.copy(computeBackend = backend) } },
-                                tag = "backend_${backend.name.lowercase()}"
-                            )
-                            if (index < ComputeBackend.entries.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "CPU Optical Flow Worker Threads",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${config.cpuThreads} / ${capabilities.cpuCores} CORES",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = config.cpuThreads.toFloat(),
-                                onValueChange = { v ->
-                                    onUpdateConfig { it.copy(cpuThreads = v.roundToInt().coerceAtLeast(1)) }
-                                },
-                                valueRange = 1f..capabilities.cpuCores.coerceAtLeast(2).toFloat(),
-                                steps = (capabilities.cpuCores - 2).coerceAtLeast(0),
-                                colors = cleanSliderColors(),
-                                modifier = Modifier.testTag("cpu_threads_slider")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Target Frame Rate Pacing
-            item {
-                LabSection(
-                    kicker = "FRAME PACING",
-                    title = stringResource(R.string.label_target_fps)
+                LabGroup(
+                    title = stringResource(R.string.label_target_fps),
+                    subtitle = "Pin a fixed output rate, match the panel, or scale the source cadence."
                 ) {
                     FlowRow(
                         modifier = Modifier.padding(16.dp),
@@ -289,7 +238,7 @@ fun EngineLabScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         TargetFpsMode.entries.forEach { mode ->
-                            TactileOptionPill(
+                            SelectPill(
                                 label = mode.label,
                                 selected = config.targetFpsMode == mode,
                                 onClick = { onUpdateConfig { it.copy(targetFpsMode = mode) } },
@@ -300,107 +249,105 @@ fun EngineLabScreen(
                 }
             }
 
-            // 5. Motion Profile, Smoothness & 180° Film Shutter
+            // Motion profile, smoothness and the 180° film shutter.
             item {
-                LabSection(
-                    kicker = "CADENCE & SHUTTER",
-                    title = stringResource(R.string.label_interpolation_profile)
+                LabGroup(
+                    title = stringResource(R.string.label_interpolation_profile),
+                    subtitle = "Named motion presets with fine smoothing and 180° shutter control."
                 ) {
-                    Column {
-                        SvpProfile.entries.forEachIndexed { index, profile ->
-                            SelectableOptionRow(
-                                title = profile.label,
-                                subtitle = profile.description,
-                                badge = profile.badge,
-                                selected = config.svpProfile == profile,
-                                onClick = {
-                                    onUpdateConfig {
-                                        it.copy(
-                                            svpProfile = profile,
-                                            artifactMasking = profile.defaultMasking,
-                                            vectorGrid = profile.defaultGrid,
-                                            motionSmoothness = profile.defaultSmoothness,
-                                            filmShutterBlend = profile.defaultFilmShutterBlend
-                                        )
-                                    }
-                                },
-                                tag = "svp_profile_${profile.name.lowercase()}"
-                            )
-                            if (index < SvpProfile.entries.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        val smoothnessPct = (config.motionSmoothness * 100).roundToInt()
-                        val smoothnessHint = when {
-                            smoothnessPct <= 15 -> "Native Cadence"
-                            smoothnessPct <= 85 -> "Cinema Weighted"
-                            else -> "Max Fluidity"
-                        }
-                        Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.label_motion_smoothness),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "$smoothnessPct% · $smoothnessHint",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Text(
-                                text = "Dial down below 100% to preserve natural film cadence and eliminate the Soap Opera Effect.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Slider(
-                                value = config.motionSmoothness.coerceIn(0f, 1f),
-                                onValueChange = { v ->
-                                    onUpdateConfig { it.copy(motionSmoothness = v.coerceIn(0f, 1f)) }
-                                },
-                                valueRange = 0f..1f,
-                                colors = cleanSliderColors(),
-                                modifier = Modifier.testTag("motion_smoothness_slider")
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-
-                        LabToggleRow(
-                            title = stringResource(R.string.label_film_shutter_blend),
-                            subtitle = stringResource(R.string.subtitle_film_shutter_blend),
-                            checked = config.filmShutterBlend,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(filmShutterBlend = checked) }
+                    SvpProfile.entries.forEachIndexed { index, profile ->
+                        SelectableOptionRow(
+                            title = profile.label,
+                            subtitle = profile.description,
+                            badge = profile.badge,
+                            selected = config.svpProfile == profile,
+                            onClick = {
+                                onUpdateConfig {
+                                    it.copy(
+                                        svpProfile = profile,
+                                        artifactMasking = profile.defaultMasking,
+                                        vectorGrid = profile.defaultGrid,
+                                        motionSmoothness = profile.defaultSmoothness,
+                                        filmShutterBlend = profile.defaultFilmShutterBlend
+                                    )
+                                }
                             },
-                            tag = "toggle_film_shutter_blend"
+                            tag = "svp_profile_${profile.name.lowercase()}"
+                        )
+                        if (index < SvpProfile.entries.lastIndex) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    val smoothnessPct = (config.motionSmoothness * 100).roundToInt()
+                    val smoothnessHint = when {
+                        smoothnessPct <= 15 -> "Native Cadence"
+                        smoothnessPct <= 85 -> "Cinema Weighted"
+                        else -> "Max Fluidity"
+                    }
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.label_motion_smoothness),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "$smoothnessPct% · $smoothnessHint",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BitCyan
+                            )
+                        }
+                        Text(
+                            text = "Dial down below 100% to preserve natural film cadence and eliminate the Soap Opera Effect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = config.motionSmoothness.coerceIn(0f, 1f),
+                            onValueChange = { v ->
+                                onUpdateConfig { it.copy(motionSmoothness = v.coerceIn(0f, 1f)) }
+                            },
+                            valueRange = 0f..1f,
+                            colors = cleanSliderColors(),
+                            modifier = Modifier.testTag("motion_smoothness_slider")
                         )
                     }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    LabToggleRow(
+                        title = stringResource(R.string.label_film_shutter_blend),
+                        subtitle = stringResource(R.string.subtitle_film_shutter_blend),
+                        checked = config.filmShutterBlend,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(filmShutterBlend = checked) }
+                        },
+                        tag = "toggle_film_shutter_blend"
+                    )
                 }
             }
 
-            // 6. Optical Flow Precision & Masking
+            // Optical flow precision and masking.
             item {
-                LabSection(
-                    kicker = "OPTICAL PRECISION",
-                    title = "Vector Grid & Artifact Masking"
+                LabGroup(
+                    title = "Optical Precision",
+                    subtitle = "Vector search grid, artifact masking strength, and scene-cut sensitivity."
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -417,7 +364,7 @@ fun EngineLabScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 MotionVectorGrid.entries.forEach { grid ->
-                                    TactileOptionPill(
+                                    SelectPill(
                                         label = grid.label,
                                         selected = config.vectorGrid == grid,
                                         onClick = { onUpdateConfig { it.copy(vectorGrid = grid) } },
@@ -440,7 +387,7 @@ fun EngineLabScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 ArtifactMasking.entries.forEach { mask ->
-                                    TactileOptionPill(
+                                    SelectPill(
                                         label = mask.label,
                                         selected = config.artifactMasking == mask,
                                         onClick = { onUpdateConfig { it.copy(artifactMasking = mask) } },
@@ -466,7 +413,7 @@ fun EngineLabScreen(
                                 Text(
                                     text = "${(config.sceneChangeThreshold * 100).roundToInt()}% SAD",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = BitCyan
                                 )
                             }
                             Slider(
@@ -481,76 +428,72 @@ fun EngineLabScreen(
                 }
             }
 
-            // 7. Diagnostic Overlays
+            // Diagnostic overlays.
             item {
-                LabSection(
-                    kicker = "DIAGNOSTICS",
-                    title = "Inspection Overlays"
+                LabGroup(
+                    title = "Inspection Overlays",
+                    subtitle = "Debug and comparison overlays drawn over the live video."
                 ) {
-                    Column {
-                        LabToggleRow(
-                            title = stringResource(R.string.label_split_compare),
-                            subtitle = "Compare native source FPS on left against interpolated output on right",
-                            checked = config.splitScreenCompare,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(splitScreenCompare = checked) } },
-                            tag = "toggle_split_compare"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LabToggleRow(
-                            title = stringResource(R.string.label_vector_overlay),
-                            subtitle = "Overlay live optical flow vectors and occlusion zones over playback",
-                            checked = config.showMotionVectors,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(showMotionVectors = checked) } },
-                            tag = "toggle_vector_overlay"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LabToggleRow(
-                            title = stringResource(R.string.label_telemetry_hud),
-                            subtitle = "Display live Source→Output FPS, compute time, and active engine pill",
-                            checked = config.showTelemetryHud,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(showTelemetryHud = checked) } },
-                            tag = "toggle_telemetry_hud"
-                        )
-                    }
+                    LabToggleRow(
+                        title = stringResource(R.string.label_split_compare),
+                        subtitle = "Compare native source FPS on left against interpolated output on right",
+                        checked = config.splitScreenCompare,
+                        onCheckedChange = { checked -> onUpdateConfig { it.copy(splitScreenCompare = checked) } },
+                        tag = "toggle_split_compare"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LabToggleRow(
+                        title = stringResource(R.string.label_vector_overlay),
+                        subtitle = "Overlay live optical flow vectors and occlusion zones over playback",
+                        checked = config.showMotionVectors,
+                        onCheckedChange = { checked -> onUpdateConfig { it.copy(showMotionVectors = checked) } },
+                        tag = "toggle_vector_overlay"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LabToggleRow(
+                        title = stringResource(R.string.label_telemetry_hud),
+                        subtitle = "Display live Source to Output FPS, compute time, and active engine pill",
+                        checked = config.showTelemetryHud,
+                        onCheckedChange = { checked -> onUpdateConfig { it.copy(showTelemetryHud = checked) } },
+                        tag = "toggle_telemetry_hud"
+                    )
                 }
             }
 
-            // 8. Playback Continuity (Background Audio & Auto-Play Queue)
+            // Playback continuity (background audio and auto-play queue).
             item {
-                LabSection(
-                    kicker = "PLAYBACK & CONTINUITY",
-                    title = "Background & Playlist"
+                LabGroup(
+                    title = "Background & Playlist",
+                    subtitle = "Behavior when you leave the app or a video finishes."
                 ) {
-                    Column {
-                        LabToggleRow(
-                            title = stringResource(R.string.label_background_audio),
-                            subtitle = stringResource(R.string.subtitle_background_audio),
-                            checked = config.backgroundAudioEnabled,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(backgroundAudioEnabled = checked) }
-                            },
-                            tag = "toggle_background_audio"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LabToggleRow(
-                            title = stringResource(R.string.label_auto_play_queue),
-                            subtitle = stringResource(R.string.subtitle_auto_play_queue),
-                            checked = config.autoPlayQueue,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(autoPlayQueue = checked) }
-                            },
-                            tag = "toggle_auto_play_queue"
-                        )
-                    }
+                    LabToggleRow(
+                        title = stringResource(R.string.label_background_audio),
+                        subtitle = stringResource(R.string.subtitle_background_audio),
+                        checked = config.backgroundAudioEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(backgroundAudioEnabled = checked) }
+                        },
+                        tag = "toggle_background_audio"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    LabToggleRow(
+                        title = stringResource(R.string.label_auto_play_queue),
+                        subtitle = stringResource(R.string.subtitle_auto_play_queue),
+                        checked = config.autoPlayQueue,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(autoPlayQueue = checked) }
+                        },
+                        tag = "toggle_auto_play_queue"
+                    )
                 }
             }
 
@@ -568,20 +511,14 @@ private fun GpuBenchmarkCard(
     onRunBenchmark: () -> Unit,
     onApplyRecommendation: () -> Unit
 ) {
-    LabSection(
-        kicker = "PERFORMANCE CALIBRATION",
-        title = stringResource(R.string.benchmark_title)
+    LabGroup(
+        title = stringResource(R.string.benchmark_title),
+        subtitle = stringResource(R.string.benchmark_subtitle)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = stringResource(R.string.benchmark_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
             if (isRunning) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
@@ -597,13 +534,13 @@ private fun GpuBenchmarkCard(
                         Text(
                             text = "${(progress * 100f).roundToInt()}%",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                            color = BitCyan
                         )
                     }
                     LinearProgressIndicator(
                         progress = { progress.coerceIn(0f, 1f) },
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -614,9 +551,8 @@ private fun GpuBenchmarkCard(
 
             if (summary != null && !isRunning) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = SmoothCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -636,7 +572,7 @@ private fun GpuBenchmarkCard(
                             Text(
                                 text = "${summary.displayHz.roundToInt()} HZ TARGET",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = BitCyan
                             )
                         }
 
@@ -645,10 +581,10 @@ private fun GpuBenchmarkCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(SmoothCornerShape(10.dp))
                                     .background(
                                         if (isRecommended) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                         } else {
                                             MaterialTheme.colorScheme.surface
                                         }
@@ -687,13 +623,13 @@ private fun GpuBenchmarkCard(
                                     )
                                     Surface(
                                         color = if (res.sustainsDisplayHz) {
-                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+                                            BitCyan.copy(alpha = 0.16f)
                                         } else if (res.sustains60Fps) {
-                                            MaterialTheme.colorScheme.primaryContainer
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                                         } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
                                         },
-                                        shape = RoundedCornerShape(6.dp)
+                                        shape = RoundedCornerShape(50)
                                     ) {
                                         Text(
                                             text = when {
@@ -703,13 +639,13 @@ private fun GpuBenchmarkCard(
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (res.sustainsDisplayHz) {
-                                                MaterialTheme.colorScheme.tertiary
+                                                BitCyan
                                             } else if (res.sustains60Fps) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
@@ -729,55 +665,29 @@ private fun GpuBenchmarkCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                PrimaryButton(
+                    text = if (isRunning) {
+                        stringResource(R.string.benchmark_running)
+                    } else if (summary != null) {
+                        stringResource(R.string.benchmark_rerun)
+                    } else {
+                        stringResource(R.string.benchmark_run)
+                    },
                     onClick = onRunBenchmark,
-                    enabled = !isRunning,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onSurface,
-                        contentColor = MaterialTheme.colorScheme.surface
-                    ),
+                    busy = isRunning,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("run_gpu_benchmark_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Speed,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        text = if (isRunning) {
-                            stringResource(R.string.benchmark_running)
-                        } else if (summary != null) {
-                            stringResource(R.string.benchmark_rerun)
-                        } else {
-                            stringResource(R.string.benchmark_run)
-                        }
-                    )
-                }
+                )
 
                 if (summary != null && !isRunning) {
-                    Button(
+                    GlassButton(
+                        text = stringResource(R.string.benchmark_apply),
                         onClick = onApplyRecommendation,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White
-                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("apply_benchmark_preset_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.benchmark_apply))
-                    }
+                    )
                 }
             }
         }
@@ -786,79 +696,57 @@ private fun GpuBenchmarkCard(
 
 @Composable
 private fun HardwareSpecCard(capabilities: GpuCapabilities) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    // Frosted glass for the machine identity card; the group header renders above it.
+    LabGroup(
+        title = "Detected Hardware",
+        subtitle = capabilities.glRenderer,
+        frosted = true
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = "DETECTED HARDWARE",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = capabilities.glRenderer,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            HardwareSpecCell(
+                label = "CORES",
+                value = "${capabilities.cpuCores}×",
+                modifier = Modifier.weight(1f)
+            )
+            VerticalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.fillMaxHeight()
+            )
+            HardwareSpecCell(
+                label = "PANEL",
+                value = "${capabilities.maxDisplayHz.toInt()} Hz",
+                modifier = Modifier.weight(1f)
+            )
+            VerticalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.fillMaxHeight()
+            )
+            HardwareSpecCell(
+                label = "PIPELINE",
+                value = when {
+                    capabilities.supportsFp16Flow -> "GLES3 FP16"
+                    capabilities.supportsGles3 -> "GLES 3.0"
+                    else -> "GLES 2.0"
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-            ) {
-                HardwareSpecCell(
-                    label = "CORES",
-                    value = "${capabilities.cpuCores}×",
-                    modifier = Modifier.weight(1f)
-                )
-                VerticalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.fillMaxHeight()
-                )
-                HardwareSpecCell(
-                    label = "PANEL",
-                    value = "${capabilities.maxDisplayHz.toInt()} Hz",
-                    modifier = Modifier.weight(1f)
-                )
-                VerticalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    modifier = Modifier.fillMaxHeight()
-                )
-                HardwareSpecCell(
-                    label = "PIPELINE",
-                    value = when {
-                        capabilities.supportsFp16Flow -> "GLES3 FP16"
-                        capabilities.supportsGles3 -> "GLES 3.0"
-                        else -> "GLES 2.0"
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .padding(horizontal = 18.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    text = capabilities.optimizationNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
+                .padding(horizontal = 18.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = capabilities.optimizationNote,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -870,7 +758,7 @@ private fun HardwareSpecCell(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+        modifier = modifier.padding(horizontal = 14.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
@@ -887,32 +775,44 @@ private fun HardwareSpecCell(
     }
 }
 
+/**
+ * One calm group: a section header with a short muted subtitle stacked over a
+ * squircle card. [frosted] swaps the flat surface for a liquid-glass card so the
+ * hardware identity reads differently from the tuning groups.
+ */
 @Composable
-private fun LabSection(
-    kicker: String,
+private fun LabGroup(
     title: String,
-    content: @Composable () -> Unit
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    frosted: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            SectionHeader(title = title)
             Text(
-                text = kicker,
-                style = MaterialTheme.typography.labelSmall,
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
         }
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            content()
+        if (frosted) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassSurface(SmoothCornerShape(20.dp))
+            ) {
+                content()
+            }
+        } else {
+            Surface(
+                shape = SmoothCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(content = content)
+            }
         }
     }
 }
@@ -926,113 +826,108 @@ private fun SelectableOptionRow(
     onClick: () -> Unit,
     tag: String
 ) {
-    Row(
+    Pressable(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                else Color.Transparent
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .testTag(tag)
     ) {
-        // Tactile precision radio dot
-        Box(
+        Row(
             modifier = Modifier
-                .padding(top = 3.dp)
-                .size(18.dp)
-                .clip(CircleShape)
+                .fillMaxWidth()
                 .background(
-                    if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
+                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    else Color.Transparent
                 )
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Tactile precision radio dot.
+            Box(
+                modifier = Modifier
+                    .padding(top = 3.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (!badge.isNullOrBlank()) {
-                    Surface(
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
-                    }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
                 }
             }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!badge.isNullOrBlank()) {
+                        Surface(
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
 
+/**
+ * A selectable chip wrapped in [Pressable] so the whole pill is the tap target
+ * (the base [Chip] is presentational). Keeps the tactile press scale and the
+ * caller's testTag on the clickable node.
+ */
 @Composable
-private fun TactileOptionPill(
+private fun SelectPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     tag: String
 ) {
-    Surface(
+    Pressable(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.onSurface
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-        },
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant
-        ),
         modifier = Modifier.testTag(tag)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-        )
+        Chip(text = label, selected = selected)
     }
 }
 
@@ -1075,7 +970,7 @@ private fun LabToggleRow(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
             modifier = Modifier.testTag(tag)
         )
@@ -1084,7 +979,7 @@ private fun LabToggleRow(
 
 @Composable
 private fun cleanSliderColors() = SliderDefaults.colors(
-    thumbColor = MaterialTheme.colorScheme.primary,
-    activeTrackColor = MaterialTheme.colorScheme.primary,
+    thumbColor = BitCyan,
+    activeTrackColor = BitCyan,
     inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh
 )
