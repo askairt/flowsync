@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow arbitrary user-supplied HTTP stream/LAN URLs -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Enforce HTTPS for YouTube, Google, and subtitle API domains -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">youtube.com</domain>
+        <domain includeSubdomains="true">youtu.be</domain>
+        <domain includeSubdomains="true">googlevideo.com</domain>
+        <domain includeSubdomains="true">google.com</domain>
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">strem.io</domain>
+    </domain-config>
+</network-security-config>

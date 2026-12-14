@@ -1,0 +1,6 @@
+{
+  "name": "FlowSync",
+  "description": "SVP-style 60-144 FPS motion-compensated optical flow video player for network streams, local videos, and shared YouTube links with CPU and Adreno GPU acceleration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

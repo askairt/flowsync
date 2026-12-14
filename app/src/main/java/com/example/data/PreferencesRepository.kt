@@ -1,0 +1,282 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.stream.YouTubeStreamResolver
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.flowSyncDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "flowsync_svp_prefs"
+)
+
+class PreferencesRepository(private val context: Context) {
+
+    private object Keys {
+        val TARGET_FPS = stringPreferencesKey("svp_target_fps")
+        val COMPUTE_BACKEND = stringPreferencesKey("svp_compute_backend")
+        val SVP_PROFILE = stringPreferencesKey("svp_profile")
+        val VECTOR_GRID = stringPreferencesKey("svp_vector_grid")
+        val ARTIFACT_MASKING = stringPreferencesKey("svp_artifact_masking")
+        val MOTION_SMOOTHNESS = floatPreferencesKey("svp_motion_smoothness")
+        val FILM_SHUTTER_BLEND = booleanPreferencesKey("svp_film_shutter_blend")
+        val SCENE_THRESHOLD = floatPreferencesKey("svp_scene_threshold")
+        val SPLIT_COMPARE = booleanPreferencesKey("svp_split_compare")
+        val SHOW_VECTORS = booleanPreferencesKey("svp_show_vectors")
+        val SHOW_HUD = booleanPreferencesKey("svp_show_hud")
+        val CPU_THREADS = intPreferencesKey("svp_cpu_threads")
+        val FULLSCREEN_SCALE_MODE = stringPreferencesKey("svp_fullscreen_scale_mode")
+        val BACKGROUND_AUDIO = booleanPreferencesKey("playback_background_audio")
+        val AUTO_PLAY_QUEUE = booleanPreferencesKey("playback_auto_play_queue")
+        val PIC_CONTRAST = floatPreferencesKey("pic_contrast")
+        val PIC_SATURATION = floatPreferencesKey("pic_saturation")
+        val PIC_WARMTH = floatPreferencesKey("pic_warmth")
+        val PIC_SHARPNESS = floatPreferencesKey("pic_sharpness")
+        val SUB_DELAY_MS = longPreferencesKey("sub_delay_ms")
+        val SUB_FONT_SP = floatPreferencesKey("sub_font_sp")
+        val SUB_BOTTOM_DP = intPreferencesKey("sub_bottom_dp")
+        val SUB_BACKDROP_OPACITY = floatPreferencesKey("sub_backdrop_opacity")
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val RECENT_STREAMS = stringPreferencesKey("recent_streams_json")
+        val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
+    }
+
+    val svpConfigFlow: Flow<SvpConfig> = context.flowSyncDataStore.data.map { prefs ->
+        val profile = SvpProfile.fromPersistedName(prefs[Keys.SVP_PROFILE])
+        SvpConfig(
+            targetFpsMode = prefs[Keys.TARGET_FPS]?.let { name ->
+                TargetFpsMode.entries.find { it.name == name }
+            } ?: TargetFpsMode.MATCH_DISPLAY,
+            computeBackend = prefs[Keys.COMPUTE_BACKEND]?.let { name ->
+                ComputeBackend.entries.find { it.name == name }
+            } ?: ComputeBackend.AUTO_HYBRID,
+            svpProfile = profile,
+            vectorGrid = prefs[Keys.VECTOR_GRID]?.let { name ->
+                MotionVectorGrid.entries.find { it.name == name }
+            } ?: profile.defaultGrid,
+            artifactMasking = prefs[Keys.ARTIFACT_MASKING]?.let { name ->
+                ArtifactMasking.entries.find { it.name == name }
+            } ?: profile.defaultMasking,
+            motionSmoothness = (prefs[Keys.MOTION_SMOOTHNESS] ?: profile.defaultSmoothness).coerceIn(0f, 1f),
+            filmShutterBlend = prefs[Keys.FILM_SHUTTER_BLEND] ?: profile.defaultFilmShutterBlend,
+            sceneChangeThreshold = prefs[Keys.SCENE_THRESHOLD] ?: 0.28f,
+            fullscreenScaleMode = prefs[Keys.FULLSCREEN_SCALE_MODE]?.let { name ->
+                VideoScaleMode.entries.find { it.name == name }
+            } ?: VideoScaleMode.STRETCH,
+            splitScreenCompare = prefs[Keys.SPLIT_COMPARE] ?: false,
+            showMotionVectors = prefs[Keys.SHOW_VECTORS] ?: false,
+            showTelemetryHud = prefs[Keys.SHOW_HUD] ?: true,
+            cpuThreads = (prefs[Keys.CPU_THREADS]
+                ?: Runtime.getRuntime().availableProcessors().coerceIn(2, 8))
+                .coerceIn(1, Runtime.getRuntime().availableProcessors().coerceAtLeast(2)),
+            backgroundAudioEnabled = prefs[Keys.BACKGROUND_AUDIO] ?: true,
+            autoPlayQueue = prefs[Keys.AUTO_PLAY_QUEUE] ?: true,
+            pictureTuning = PictureTuningConfig(
+                contrast = (prefs[Keys.PIC_CONTRAST] ?: 1.0f).coerceIn(0.70f, 1.40f),
+                saturation = (prefs[Keys.PIC_SATURATION] ?: 1.0f).coerceIn(0.0f, 1.60f),
+                warmth = (prefs[Keys.PIC_WARMTH] ?: 0.0f).coerceIn(-1.0f, 1.0f),
+                sharpness = (prefs[Keys.PIC_SHARPNESS] ?: 0.0f).coerceIn(0.0f, 1.0f)
+            ),
+            subtitleStyle = SubtitleStyleConfig(
+                delayMs = (prefs[Keys.SUB_DELAY_MS] ?: 0L).coerceIn(-10_000L, 10_000L),
+                fontSizeSp = (prefs[Keys.SUB_FONT_SP] ?: 16f).coerceIn(12f, 26f),
+                bottomMarginDp = (prefs[Keys.SUB_BOTTOM_DP] ?: 24).coerceIn(8, 120),
+                backdropOpacity = (prefs[Keys.SUB_BACKDROP_OPACITY] ?: 0.80f).coerceIn(0f, 1f)
+            )
+        )
+    }
+
+    val recentStreamsFlow: Flow<List<RecentStreamItem>> = context.flowSyncDataStore.data.map { prefs ->
+        parseRecentStreams(prefs[Keys.RECENT_STREAMS].orEmpty())
+    }
+
+    val watchProgressFlow: Flow<Map<String, VideoProgressEntry>> = context.flowSyncDataStore.data.map { prefs ->
+        parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty())
+    }
+
+    val themeModeFlow: Flow<AppThemeMode> = context.flowSyncDataStore.data.map { prefs ->
+        prefs[Keys.THEME_MODE]?.let { name ->
+            AppThemeMode.entries.find { it.name == name }
+        } ?: AppThemeMode.SYSTEM
+    }
+
+    suspend fun saveThemeMode(mode: AppThemeMode) {
+        context.flowSyncDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun saveSvpConfig(config: SvpConfig) {
+        context.flowSyncDataStore.edit { prefs ->
+            prefs[Keys.TARGET_FPS] = config.targetFpsMode.name
+            prefs[Keys.COMPUTE_BACKEND] = config.computeBackend.name
+            prefs[Keys.SVP_PROFILE] = config.svpProfile.name
+            prefs[Keys.VECTOR_GRID] = config.vectorGrid.name
+            prefs[Keys.ARTIFACT_MASKING] = config.artifactMasking.name
+            prefs[Keys.MOTION_SMOOTHNESS] = config.motionSmoothness.coerceIn(0f, 1f)
+            prefs[Keys.FILM_SHUTTER_BLEND] = config.filmShutterBlend
+            prefs[Keys.SCENE_THRESHOLD] = config.sceneChangeThreshold
+            prefs[Keys.FULLSCREEN_SCALE_MODE] = config.fullscreenScaleMode.name
+            prefs[Keys.SPLIT_COMPARE] = config.splitScreenCompare
+            prefs[Keys.SHOW_VECTORS] = config.showMotionVectors
+            prefs[Keys.SHOW_HUD] = config.showTelemetryHud
+            prefs[Keys.CPU_THREADS] = config.cpuThreads
+            prefs[Keys.BACKGROUND_AUDIO] = config.backgroundAudioEnabled
+            prefs[Keys.AUTO_PLAY_QUEUE] = config.autoPlayQueue
+            prefs[Keys.PIC_CONTRAST] = config.pictureTuning.contrast.coerceIn(0.70f, 1.40f)
+            prefs[Keys.PIC_SATURATION] = config.pictureTuning.saturation.coerceIn(0.0f, 1.60f)
+            prefs[Keys.PIC_WARMTH] = config.pictureTuning.warmth.coerceIn(-1.0f, 1.0f)
+            prefs[Keys.PIC_SHARPNESS] = config.pictureTuning.sharpness.coerceIn(0.0f, 1.0f)
+            prefs[Keys.SUB_DELAY_MS] = config.subtitleStyle.delayMs.coerceIn(-10_000L, 10_000L)
+            prefs[Keys.SUB_FONT_SP] = config.subtitleStyle.fontSizeSp.coerceIn(12f, 26f)
+            prefs[Keys.SUB_BOTTOM_DP] = config.subtitleStyle.bottomMarginDp.coerceIn(8, 120)
+            prefs[Keys.SUB_BACKDROP_OPACITY] = config.subtitleStyle.backdropOpacity.coerceIn(0f, 1f)
+        }
+    }
+
+    suspend fun addRecentStream(item: RecentStreamItem) {
+        context.flowSyncDataStore.edit { prefs ->
+            val current = parseRecentStreams(prefs[Keys.RECENT_STREAMS].orEmpty())
+                .filterNot { it.url == item.url }
+            val updated = (listOf(item) + current).take(20)
+            prefs[Keys.RECENT_STREAMS] = serializeRecentStreams(updated)
+        }
+    }
+
+    suspend fun removeRecentStream(id: String) {
+        context.flowSyncDataStore.edit { prefs ->
+            val current = parseRecentStreams(prefs[Keys.RECENT_STREAMS].orEmpty())
+            val removedUrl = current.firstOrNull { it.id == id }?.url
+            val updated = current.filterNot { it.id == id }
+            prefs[Keys.RECENT_STREAMS] = serializeRecentStreams(updated)
+            if (removedUrl != null) {
+                val progress = parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty()).toMutableMap()
+                progress.remove(removedUrl)
+                prefs[Keys.WATCH_PROGRESS] = serializeWatchProgress(progress)
+            }
+        }
+    }
+
+    suspend fun saveWatchProgress(entry: VideoProgressEntry) {
+        val normalizedUrl = YouTubeStreamResolver.migrateLegacySampleUrl(entry.url.trim())
+        if (normalizedUrl.isBlank()) return
+        context.flowSyncDataStore.edit { prefs ->
+            val map = parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty()).toMutableMap()
+            map[normalizedUrl] = entry.copy(url = normalizedUrl)
+            val trimmed = map.values
+                .sortedByDescending { it.updatedAtMs }
+                .take(80)
+                .associateBy { it.url }
+            prefs[Keys.WATCH_PROGRESS] = serializeWatchProgress(trimmed)
+        }
+    }
+
+    suspend fun clearWatchProgress(url: String) {
+        val normalizedUrl = YouTubeStreamResolver.migrateLegacySampleUrl(url.trim())
+        if (normalizedUrl.isBlank()) return
+        context.flowSyncDataStore.edit { prefs ->
+            val map = parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty()).toMutableMap()
+            if (map.remove(normalizedUrl) != null) {
+                prefs[Keys.WATCH_PROGRESS] = serializeWatchProgress(map)
+            }
+        }
+    }
+
+    private fun parseRecentStreams(raw: String): List<RecentStreamItem> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val rawUrl = obj.optString("url")
+                    val migratedUrl = YouTubeStreamResolver.migrateLegacySampleUrl(rawUrl)
+                    val typeName = obj.optString("sourceType", StreamSourceType.DIRECT_URL.name)
+                    val type = if (migratedUrl != rawUrl) {
+                        YouTubeStreamResolver.detectStreamType(migratedUrl)
+                    } else {
+                        StreamSourceType.entries.find { it.name == typeName } ?: StreamSourceType.DIRECT_URL
+                    }
+                    add(
+                        RecentStreamItem(
+                            id = obj.optString("id", migratedUrl),
+                            title = obj.optString("title", "Untitled Stream"),
+                            url = migratedUrl,
+                            sourceType = type,
+                            thumbnailUrl = obj.optString("thumbnailUrl").takeIf { it.isNotBlank() },
+                            subtitle = obj.optString("subtitle", ""),
+                            lastPlayedMs = obj.optLong("lastPlayedMs", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeRecentStreams(items: List<RecentStreamItem>): String {
+        val array = JSONArray()
+        items.forEach { item ->
+            val obj = JSONObject().apply {
+                put("id", item.id)
+                put("title", item.title)
+                put("url", item.url)
+                put("sourceType", item.sourceType.name)
+                put("thumbnailUrl", item.thumbnailUrl.orEmpty())
+                put("subtitle", item.subtitle)
+                put("lastPlayedMs", item.lastPlayedMs)
+            }
+            array.put(obj)
+        }
+        return array.toString()
+    }
+
+    private fun parseWatchProgress(raw: String): Map<String, VideoProgressEntry> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildMap {
+                for (i in 0 until array.length()) {
+                    val obj = array.getJSONObject(i)
+                    val migratedUrl = YouTubeStreamResolver.migrateLegacySampleUrl(obj.optString("url"))
+                    if (migratedUrl.isBlank()) continue
+                    val pos = obj.optLong("positionMs", 0L).coerceAtLeast(0L)
+                    val dur = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
+                    val updated = obj.optLong("updatedAtMs", 0L)
+                    put(
+                        migratedUrl,
+                        VideoProgressEntry(
+                            url = migratedUrl,
+                            positionMs = pos,
+                            durationMs = dur,
+                            updatedAtMs = updated
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun serializeWatchProgress(map: Map<String, VideoProgressEntry>): String {
+        val array = JSONArray()
+        map.values.forEach { entry ->
+            val obj = JSONObject().apply {
+                put("url", entry.url)
+                put("positionMs", entry.positionMs)
+                put("durationMs", entry.durationMs)
+                put("updatedAtMs", entry.updatedAtMs)
+            }
+            array.put(obj)
+        }
+        return array.toString()
+    }
+}
