@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,8 +45,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Stream
 import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,7 +64,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,9 +75,14 @@ import com.example.data.QueueMediaItem
 import com.example.data.RecentStreamItem
 import com.example.data.StreamSourceType
 import com.example.data.VideoProgressEntry
-import com.example.ui.theme.StageOverlayGlass
-import com.example.ui.theme.StageInkText
+import com.example.ui.components.Pressable
+import com.example.ui.components.PrimaryButton
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.glassSurface
 import com.example.ui.theme.LocalFlowSyncDarkTheme
+import com.example.ui.theme.SmoothCornerShape
+import com.example.ui.theme.StageInkText
+import com.example.ui.theme.StageOverlayGlass
 import com.example.viewmodel.FlowSyncUiState
 import java.util.Locale
 
@@ -150,33 +151,31 @@ fun HomeScreen(
 
             // 4. Curated Cinema & High-Motion Showcase Carousel
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "SHOWCASE REEL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "SHOWCASE REEL",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = stringResource(R.string.section_quick_streams),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                        Surface(
+                        SectionHeader(
+                            title = stringResource(R.string.section_quick_streams),
+                            modifier = Modifier.weight(1f)
+                        )
+                        // Play-all keeps its own testTag, so it stays a custom
+                        // pressable instead of the SectionHeader action slot.
+                        Pressable(
                             onClick = { onPlayShowcaseQueue(0) },
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.testTag("play_all_showcase_button")
+                            modifier = Modifier
+                                .glassSurface(RoundedCornerShape(percent = 50))
+                                .testTag("play_all_showcase_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -226,38 +225,25 @@ fun HomeScreen(
             // 5. Recent Library (Single Grouped Architectural Sheet)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "HISTORY",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = stringResource(R.string.section_recent_streams),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
+                    Text(
+                        text = "HISTORY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SectionHeader(
+                        title = stringResource(R.string.section_recent_streams),
+                        action = if (uiState.recentStreams.isNotEmpty()) {
+                            "${uiState.recentStreams.size} SAVED"
+                        } else {
+                            null
                         }
-                        if (uiState.recentStreams.isNotEmpty()) {
-                            Text(
-                                text = "${uiState.recentStreams.size} SAVED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+                    )
 
                     if (uiState.recentStreams.isEmpty()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .glassSurface(SmoothCornerShape(20.dp))
                         ) {
                             Column(
                                 modifier = Modifier
@@ -293,11 +279,10 @@ fun HomeScreen(
                             }
                         }
                     } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .glassSurface(SmoothCornerShape(20.dp))
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 uiState.recentStreams.forEachIndexed { index, recent ->
@@ -383,16 +368,18 @@ private fun StudioMasthead(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
+            // Theme toggle: a round glass button, same 36dp target as before.
+            Pressable(
                 onClick = onCycleThemeMode,
-                color = MaterialTheme.colorScheme.surface,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .size(36.dp)
+                    .glassSurface(CircleShape)
                     .testTag("theme_mode_toggle_button")
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = themeIcon,
                         contentDescription = stringResource(R.string.cd_switch_theme_mode, uiState.themeMode.label),
@@ -402,12 +389,12 @@ private fun StudioMasthead(
                 }
             }
 
-            Surface(
+            // Hardware chip: a quiet glass pill that opens the engine lab.
+            Pressable(
                 onClick = onOpenEngineLab,
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.testTag("hardware_chip_button")
+                modifier = Modifier
+                    .glassSurface(RoundedCornerShape(percent = 50))
+                    .testTag("hardware_chip_button")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -445,14 +432,13 @@ private fun EditorialHeroCard(
         R.drawable.img_studio_cinema_hero_1797148001669
     }
 
-    Surface(
+    // The hero stays photographic; a squircle clip replaces the old rounded border.
+    Pressable(
         onClick = onOpenEngineLab,
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .height(212.dp)
+            .clip(SmoothCornerShape(26.dp))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Image(
@@ -537,11 +523,12 @@ private fun StreamLauncherDock(
     onPickLocalVideo: () -> Unit,
     onPickLocalPlaylist: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    // The whole dock is one frosted squircle card; the field sits on the variant
+    // surface so the input reads as a well rather than another panel.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(SmoothCornerShape(24.dp))
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -613,12 +600,12 @@ private fun StreamLauncherDock(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { onPlayClick() }),
-                shape = RoundedCornerShape(14.dp),
+                shape = SmoothCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.onSurface,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                     unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     cursorColor = MaterialTheme.colorScheme.primary
                 ),
                 modifier = Modifier
@@ -629,7 +616,7 @@ private fun StreamLauncherDock(
             if (!errorMessage.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = SmoothCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -645,48 +632,21 @@ private fun StreamLauncherDock(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
+                PrimaryButton(
+                    text = stringResource(R.string.btn_play_stream),
                     onClick = onPlayClick,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.onSurface,
-                        contentColor = MaterialTheme.colorScheme.surface
-                    ),
                     modifier = Modifier
                         .weight(1.35f)
                         .height(50.dp)
                         .testTag("play_stream_button")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = stringResource(R.string.btn_play_stream),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                )
 
-                Surface(
+                Pressable(
                     onClick = onPickLocalVideo,
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .weight(0.9f)
                         .height(50.dp)
+                        .glassSurface(SmoothCornerShape(14.dp))
                         .testTag("pick_local_video_button")
                 ) {
                     Row(
@@ -709,16 +669,17 @@ private fun StreamLauncherDock(
                     }
                 }
 
-                Surface(
+                Pressable(
                     onClick = onPickLocalPlaylist,
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .size(50.dp)
+                        .glassSurface(SmoothCornerShape(14.dp))
                         .testTag("pick_local_playlist_button")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = stringResource(R.string.btn_queue_local_files),
@@ -760,13 +721,12 @@ private fun EditorialStreamCard(
 ) {
     val resumable = progress?.takeIf { it.isResumable }
 
-    Surface(
+    // Clickable poster card: frosted squircle shell, image clipped to the same shape.
+    Pressable(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .width(252.dp)
+            .glassSurface(SmoothCornerShape(20.dp))
             .testTag("curated_stream_${stream.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -798,17 +758,20 @@ private fun EditorialStreamCard(
                 }
 
                 // Queue (+) floating micro-action
-                Surface(
+                Pressable(
                     onClick = onEnqueue,
-                    color = StageOverlayGlass,
-                    shape = CircleShape,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
                         .size(30.dp)
+                        .clip(CircleShape)
+                        .background(StageOverlayGlass)
                         .testTag("enqueue_curated_${stream.id}")
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Add,
                             contentDescription = stringResource(R.string.cd_add_to_queue),
@@ -821,7 +784,7 @@ private fun EditorialStreamCard(
                 // Minimal floating metadata badge
                 Surface(
                     color = StageOverlayGlass,
-                    shape = RoundedCornerShape(50),
+                    shape = RoundedCornerShape(percent = 50),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 10.dp, bottom = if (resumable != null) 12.dp else 10.dp)
@@ -924,7 +887,7 @@ private fun RecentLibraryRow(
         Box(
             modifier = Modifier
                 .size(width = 72.dp, height = 46.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(SmoothCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
@@ -986,7 +949,7 @@ private fun RecentLibraryRow(
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
                     },
-                    shape = RoundedCornerShape(6.dp)
+                    shape = SmoothCornerShape(6.dp)
                 ) {
                     Text(
                         text = if (resumable != null) {
