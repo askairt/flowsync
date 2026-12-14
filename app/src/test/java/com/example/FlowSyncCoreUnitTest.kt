@@ -116,6 +116,58 @@ class FlowSyncCoreUnitTest {
     }
 
     @Test
+    fun cpuFlowReportsUnclippedMaxFlowCoveringVerticalMotion() = runTest {
+        val estimator = CpuMotionEstimator()
+        val w = 64
+        val h = 36
+        val prev = ByteArray(w * h) { 20 }
+        val curr = ByteArray(w * h) { 20 }
+
+        // Textured block at (18,10)..(34,26) in prev, shifted DOWN by 4px in curr.
+        for (y in 10 until 26) {
+            for (x in 18 until 34) {
+                val pattern = (150 + ((x * 11 + y * 7) % 90)).toByte()
+                prev[y * w + x] = pattern
+                curr[(y + 4) * w + x] = pattern
+            }
+        }
+
+        val result = estimator.estimateFlow(
+            prevLuma = prev,
+            currLuma = curr,
+            width = w,
+            height = h,
+            grid = MotionVectorGrid.FINE_8PX,
+            sceneCutThreshold = 0.30f,
+            threadCount = 2
+        )
+        assertFalse(result.isSceneCut)
+
+        // Regression: the old fixed MAX_FLOW_UV (0.085) only covered the horizontal search range on a
+        // 16:9 luma buffer, so vertical motion beyond ~searchRadius/height was silently clipped.
+        // The reported scale must cover the vertical search radius.
+        assertTrue(
+            "maxFlowUv=${result.maxFlowUv} must cover vertical search radius (7px) on h=$h",
+            result.maxFlowUv >= 7f / h
+        )
+
+        var sawPositiveY = false
+        var saturatedY = 0
+        var idx = 0
+        while (idx < result.rgbaFlowBytes.size) {
+            val encY = result.rgbaFlowBytes[idx + 1].toInt() and 0xFF
+            if (encY == 0 || encY == 255) saturatedY++
+            if (encY > 128) sawPositiveY = true
+            idx += 4
+        }
+        assertTrue("Expected at least one block reporting downward motion", sawPositiveY)
+        assertTrue(
+            "Vertical vectors must not saturate against the reported max flow (saturated=$saturatedY)",
+            saturatedY == 0
+        )
+    }
+
+    @Test
     fun matchesYouTubeStreamClientParamToExactUserAgent() {
         val vrUrl = "https://rr1---sn-abc.googlevideo.com/videoplayback?expire=1700000000&c=ANDROID_VR&itag=137"
         val iosUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/c/IOS/source/youtube?c=IOS"

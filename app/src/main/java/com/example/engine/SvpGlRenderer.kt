@@ -58,10 +58,12 @@ class SvpGlRenderer(
 
     companion object {
         private const val TAG = "SvpGlRenderer"
-        private val PYR_WIDTHS = intArrayOf(80, 160, 320)
-        private val PYR_HEIGHTS = intArrayOf(45, 90, 180)
-        private const val PYR_LEVELS = 3
-        private const val GPU_MAX_FLOW_UV = 0.18f
+        // Single-level dense block-matching flow (direct GPU port of CpuMotionEstimator).
+        private const val BM_W = 160
+        private const val BM_H = 90
+        private const val BM_RADIUS = 16f
+        private const val BM_STATIC_BIAS = 0.12f
+        private const val GPU_MAX_FLOW_UV = 0.08f
 
         private const val CPU_LUMA_W = 128
         private const val CPU_LUMA_H = 72
@@ -157,6 +159,7 @@ class SvpGlRenderer(
     @Volatile private var panOffsetY = 0f
     @Volatile private var isPlaybackPlaying = true
     @Volatile private var useFp16Flow = false
+    @Volatile private var gpuFlowHealthy = true
     @Volatile private var detectedCapabilities = GpuCapabilities(
         maxDisplayHz = maxDisplayHz,
         supportedRefreshRates = displayRefreshRates
@@ -185,10 +188,9 @@ class SvpGlRenderer(
     // Shader programs
     private var progOesToRgba = 0
     private var progLumaGrad = 0
-    private var progDownsamplePyr = 0
-    private var progPyrFlowCoarse = 0
-    private var progPyrFlowRefine = 0
-    private var progFlowBidirFusion = 0
+    private var progFlowMedian = 0
+    private var progLumaPack = 0
+    private var progBlockMatch = 0
     private var progMcfiPresent = 0
 
     // Framebuffer & texture ring buffers
@@ -197,17 +199,12 @@ class SvpGlRenderer(
     private val frameFbos = IntArray(2)
     private val frameTexs = IntArray(2)
 
-    // 3-Level Luma + Gradient Pyramids for slot 0 and slot 1 (0 = 80x45, 1 = 160x90, 2 = 320x180)
-    private val pyrFbos = Array(2) { IntArray(PYR_LEVELS) }
-    private val pyrTexs = Array(2) { IntArray(PYR_LEVELS) }
-
-    // Coarse-to-Fine Bidirectional Flow FBOs (RGBA16F when supported, else RGBA8)
-    private val flowFwdFbos = IntArray(PYR_LEVELS)
-    private val flowFwdTexs = IntArray(PYR_LEVELS)
-    private val flowBwdFbos = IntArray(PYR_LEVELS)
-    private val flowBwdTexs = IntArray(PYR_LEVELS)
     private var flowFusedFbo = 0
     private var flowFusedTex = 0
+    private var flowMedianFbo = 0
+    private var flowMedianTex = 0
+    private var bmLumaFbo = 0
+    private var bmLumaTex = 0
 
     // CPU motion estimation textures & buffers
     private var cpuLumaFbo = 0
@@ -223,6 +220,7 @@ class SvpGlRenderer(
     @Volatile private var lastCpuComputeMs = 0f
     @Volatile private var lastCpuAvgMotionPx = 0f
     @Volatile private var lastCpuSceneCut = false
+    @Volatile private var lastCpuMaxFlowUv = CpuMotionEstimator.MAX_FLOW_UV
 
     // Ping-pong indices & frame timing state
     private var currSlot = 0
@@ -330,32 +328,59 @@ class SvpGlRenderer(
         createOesTextureAndSurface()
         createFlowResources()
         ensureFrameRingBuffers(videoWidth, videoHeight)
+        evaluateGpuFlowHealth()
         drainGlErrors()
+    }
+
+    /**
+     * Verifies the flow shader programs actually linked and surfaces the result in the capabilities
+     * card. If any failed, [shouldUseGpuOpticalFlow] silently falls back to the CPU estimator, which
+     * keeps video clean instead of showing a shredded warp from uninitialised flow textures.
+     */
+    private fun evaluateGpuFlowHealth() {
+        val linked = isProgramLinked(progLumaPack) &&
+            isProgramLinked(progBlockMatch) &&
+            isProgramLinked(progFlowMedian) &&
+            isProgramLinked(progMcfiPresent)
+        gpuFlowHealthy = linked
+        if (!linked) {
+            Log.e(TAG, "GPU optical-flow shaders failed to link; falling back to CPU optical flow")
+        }
+        val suffix = if (linked) {
+            " | GPU flow: OK (block-match RGBA8)"
+        } else {
+            " | GPU flow: SHADER LINK FAILED — using CPU fallback"
+        }
+        onCapabilitiesDetected(
+            detectedCapabilities.copy(optimizationNote = detectedCapabilities.optimizationNote + suffix)
+        )
+    }
+
+    private fun isProgramLinked(program: Int): Boolean {
+        if (program == 0) return false
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        return status[0] != 0
     }
 
     private fun resetGlObjectHandles() {
         oesTexId = 0
         progOesToRgba = 0
         progLumaGrad = 0
-        progDownsamplePyr = 0
-        progPyrFlowCoarse = 0
-        progPyrFlowRefine = 0
-        progFlowBidirFusion = 0
+        progFlowMedian = 0
+        progLumaPack = 0
+        progBlockMatch = 0
         progMcfiPresent = 0
         frameFboW = 0
         frameFboH = 0
         frameFbos.fill(0)
         frameTexs.fill(0)
-        for (slot in 0..1) {
-            pyrFbos[slot].fill(0)
-            pyrTexs[slot].fill(0)
-        }
-        flowFwdFbos.fill(0)
-        flowFwdTexs.fill(0)
-        flowBwdFbos.fill(0)
-        flowBwdTexs.fill(0)
         flowFusedFbo = 0
         flowFusedTex = 0
+        flowMedianFbo = 0
+        flowMedianTex = 0
+        bmLumaFbo = 0
+        bmLumaTex = 0
         cpuLumaFbo = 0
         cpuLumaTex = 0
         cpuFlowTex = 0
@@ -416,6 +441,7 @@ class SvpGlRenderer(
             lastCpuComputeMs = cpuResult.computeTimeMs
             lastCpuAvgMotionPx = cpuResult.avgMotionPx
             lastCpuSceneCut = cpuResult.isSceneCut
+            lastCpuMaxFlowUv = cpuResult.maxFlowUv
             if (!useGpuFlow) {
                 sceneCutDetected = cpuResult.isSceneCut
             }
@@ -445,7 +471,7 @@ class SvpGlRenderer(
         if (decodedFrameCount > 0L) {
             val prevSlot = 1 - currSlot
             val activeIsGpu = useGpuFlow || cpuFlowTex == 0
-            val activeFlowTex = if (activeIsGpu) flowFusedTex else cpuFlowTex
+            val activeFlowTex = if (activeIsGpu) flowMedianTex else cpuFlowTex
             drawMcfiPresentPass(
                 prevTex = frameTexs[prevSlot],
                 currTex = frameTexs[currSlot],
@@ -546,58 +572,24 @@ class SvpGlRenderer(
             drawExternalToRgbaPass()
         }
 
-        // Pass 2: Build 3-level Luma + Spatial Gradient pyramid (320x180 -> 160x90 -> 80x45)
-        buildLumaPyramid(currSlot)
-        if (decodedFrameCount == 0L) {
-            buildLumaPyramid(prevSlot)
-        }
-
         decodedFrameCount++
 
         if (decodedFrameCount >= 2L) {
             if (useGpuFlow) {
-                val flowBias = if (useFp16Flow) 0.0f else 0.5f
-                val flowScale = if (useFp16Flow) 1.0f else 0.5f
-                val searchRadiusMul = when (cfg.vectorGrid) {
-                    MotionVectorGrid.FINE_8PX -> 0.85f
-                    MotionVectorGrid.BALANCED_12PX -> 1.0f
-                    MotionVectorGrid.COARSE_16PX -> 1.25f
-                }
+                // Direct GPU port of CpuMotionEstimator: pack the luma of both frames, run dense
+                // diamond-search block matching (single level), then a 3x3 median. The previous
+                // 3-level pyramid + bidirectional fusion shredded the warp on real Mali/Adreno GPUs.
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, bmLumaFbo)
+                GLES20.glViewport(0, 0, BM_W, BM_H)
+                drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
 
-                // Forward 3-level Coarse-to-Fine Optical Flow (prev -> curr)
-                runBidirectionalPyramidFlow(
-                    prevSlot = prevSlot,
-                    currSlot = currSlot,
-                    outFbos = flowFwdFbos,
-                    outTexs = flowFwdTexs,
-                    searchRadiusMul = searchRadiusMul,
-                    flowBias = flowBias,
-                    flowScale = flowScale
-                )
-
-                // Backward 3-level Coarse-to-Fine Optical Flow (curr -> prev)
-                runBidirectionalPyramidFlow(
-                    prevSlot = currSlot,
-                    currSlot = prevSlot,
-                    outFbos = flowBwdFbos,
-                    outTexs = flowBwdTexs,
-                    searchRadiusMul = searchRadiusMul,
-                    flowBias = flowBias,
-                    flowScale = flowScale
-                )
-
-                // Pass 4: Bidirectional Fusion + Occlusion Analysis + Zero-Stall Global Scene Cut
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
-                GLES20.glViewport(0, 0, PYR_WIDTHS[2], PYR_HEIGHTS[2])
-                drawFlowBidirFusionPass(
-                    fwdTex = flowFwdTexs[2],
-                    bwdTex = flowBwdTexs[2],
-                    coarsePrevTex = pyrTexs[prevSlot][0],
-                    coarseCurrTex = pyrTexs[currSlot][0],
-                    sceneCutThreshold = cfg.sceneChangeThreshold,
-                    flowBias = flowBias,
-                    flowScale = flowScale
-                )
+                GLES20.glViewport(0, 0, BM_W, BM_H)
+                drawBlockMatchPass(bmLumaTex)
+
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
+                GLES20.glViewport(0, 0, BM_W, BM_H)
+                drawFlowMedianPass()
 
                 sceneCutDetected = isLargeJump
                 val flowCostMs = (System.nanoTime() - flowStartNs) / 1_000_000f
@@ -643,82 +635,11 @@ class SvpGlRenderer(
         }
     }
 
-    private fun buildLumaPyramid(slot: Int) {
-        // Level 2 (Fine 320x180) directly from full-res RGB texture
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, pyrFbos[slot][2])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[2], PYR_HEIGHTS[2])
-        drawLumaGradientPass(frameTexs[slot], frameFboW, frameFboH)
-
-        // Level 1 (Medium 160x90) from Level 2
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, pyrFbos[slot][1])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[1], PYR_HEIGHTS[1])
-        drawDownsamplePyrPass(pyrTexs[slot][2], PYR_WIDTHS[2], PYR_HEIGHTS[2])
-
-        // Level 0 (Coarse 80x45) from Level 1
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, pyrFbos[slot][0])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[0], PYR_HEIGHTS[0])
-        drawDownsamplePyrPass(pyrTexs[slot][1], PYR_WIDTHS[1], PYR_HEIGHTS[1])
-    }
-
-    private fun runBidirectionalPyramidFlow(
-        prevSlot: Int,
-        currSlot: Int,
-        outFbos: IntArray,
-        outTexs: IntArray,
-        searchRadiusMul: Float,
-        flowBias: Float,
-        flowScale: Float
-    ) {
-        // Level 0 (Coarse 80x45)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbos[0])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[0], PYR_HEIGHTS[0])
-        drawPyrCoarseFlowPass(
-            prevLumaTex = pyrTexs[prevSlot][0],
-            currLumaTex = pyrTexs[currSlot][0],
-            levelW = PYR_WIDTHS[0],
-            levelH = PYR_HEIGHTS[0],
-            flowBias = flowBias,
-            flowScale = flowScale
-        )
-
-        // Level 1 (Medium 160x90) guided by Level 0
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbos[1])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[1], PYR_HEIGHTS[1])
-        drawPyrRefineFlowPass(
-            prevLumaTex = pyrTexs[prevSlot][1],
-            currLumaTex = pyrTexs[currSlot][1],
-            coarseFlowTex = outTexs[0],
-            levelW = PYR_WIDTHS[1],
-            levelH = PYR_HEIGHTS[1],
-            coarseW = PYR_WIDTHS[0],
-            coarseH = PYR_HEIGHTS[0],
-            searchRadiusMul = searchRadiusMul,
-            flowBias = flowBias,
-            flowScale = flowScale
-        )
-
-        // Level 2 (Fine 320x180) guided by Level 1
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, outFbos[2])
-        GLES20.glViewport(0, 0, PYR_WIDTHS[2], PYR_HEIGHTS[2])
-        drawPyrRefineFlowPass(
-            prevLumaTex = pyrTexs[prevSlot][2],
-            currLumaTex = pyrTexs[currSlot][2],
-            coarseFlowTex = outTexs[1],
-            levelW = PYR_WIDTHS[2],
-            levelH = PYR_HEIGHTS[2],
-            coarseW = PYR_WIDTHS[1],
-            coarseH = PYR_HEIGHTS[1],
-            searchRadiusMul = searchRadiusMul,
-            flowBias = flowBias,
-            flowScale = flowScale
-        )
-    }
-
     private fun shouldUseGpuOpticalFlow(cfg: SvpConfig): Boolean {
         return when (cfg.computeBackend) {
-            ComputeBackend.GPU_GLES3_ADRENO -> true
+            ComputeBackend.GPU_GLES3_ADRENO -> gpuFlowHealthy
             ComputeBackend.CPU_MULTICORE -> false
-            ComputeBackend.AUTO_HYBRID -> !detectedCapabilities.isSoftwareRenderer
+            ComputeBackend.AUTO_HYBRID -> gpuFlowHealthy && !detectedCapabilities.isSoftwareRenderer
         }
     }
 
@@ -740,11 +661,14 @@ class SvpGlRenderer(
         } else {
             false
         }
-        useFp16Flow = fp16Supported
+        // The FP16 flow path was producing shredded output on real Mali/Adreno devices. The
+        // always-clean CPU path uses 8-bit RGBA8 vectors and its precision is ample, so the GPU
+        // path is pinned to RGBA8 too.
+        useFp16Flow = false
         val cpuCores = Runtime.getRuntime().availableProcessors()
 
         val recommended = if (isSoftware) ComputeBackend.CPU_MULTICORE else ComputeBackend.GPU_GLES3_ADRENO
-        val fp16Tag = if (fp16Supported) "RGBA16F FP16" else "RGBA8"
+        val fp16Tag = if (useFp16Flow) "RGBA16F FP16" else "RGBA8"
         val note = when {
             isAdreno -> "${adrenoModel ?: "Qualcomm Adreno"} detected — 3-level Bidirectional Optical Flow Pyramid ($fp16Tag) active for silky 60–${maxDisplayHz.toInt()} FPS."
             isMali -> "ARM Mali GPU detected — 3-level Bidirectional Optical Flow Pyramid ($fp16Tag) & occlusion fill active."
@@ -840,131 +764,45 @@ class SvpGlRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawDownsamplePyrPass(srcPyrTex: Int, srcW: Int, srcH: Int) {
-        GLES20.glUseProgram(progDownsamplePyr)
-        bindQuad(progDownsamplePyr)
+    private fun drawLumaPackPass(prevTex: Int, currTex: Int) {
+        GLES20.glUseProgram(progLumaPack)
+        bindQuad(progLumaPack)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcPyrTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progDownsamplePyr, "uSrcPyrTex"), 0)
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progDownsamplePyr, "uSrcTexelSize"),
-            1f / max(1, srcW),
-            1f / max(1, srcH)
-        )
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progLumaPack, "uPrevFrame"), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progLumaPack, "uCurrFrame"), 1)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawPyrCoarseFlowPass(
-        prevLumaTex: Int,
-        currLumaTex: Int,
-        levelW: Int,
-        levelH: Int,
-        flowBias: Float,
-        flowScale: Float
-    ) {
-        GLES20.glUseProgram(progPyrFlowCoarse)
-        bindQuad(progPyrFlowCoarse)
-
+    private fun drawBlockMatchPass(lumaTex: Int) {
+        GLES20.glUseProgram(progBlockMatch)
+        bindQuad(progBlockMatch)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevLumaTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progPyrFlowCoarse, "uPrevLuma"), 0)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currLumaTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progPyrFlowCoarse, "uCurrLuma"), 1)
-
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progPyrFlowCoarse, "uLevelTexelSize"),
-            1f / levelW,
-            1f / levelH
-        )
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowCoarse, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowCoarse, "uFlowBias"), flowBias)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowCoarse, "uFlowScale"), flowScale)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lumaTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progBlockMatch, "uLuma"), 0)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(progBlockMatch, "uTexel"), 1f / BM_W, 1f / BM_H)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uRadius"), BM_RADIUS)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uStaticBias"), BM_STATIC_BIAS)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawPyrRefineFlowPass(
-        prevLumaTex: Int,
-        currLumaTex: Int,
-        coarseFlowTex: Int,
-        levelW: Int,
-        levelH: Int,
-        coarseW: Int,
-        coarseH: Int,
-        searchRadiusMul: Float,
-        flowBias: Float,
-        flowScale: Float
-    ) {
-        GLES20.glUseProgram(progPyrFlowRefine)
-        bindQuad(progPyrFlowRefine)
-
+    private fun drawFlowMedianPass() {
+        GLES20.glUseProgram(progFlowMedian)
+        bindQuad(progFlowMedian)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevLumaTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progPyrFlowRefine, "uPrevLuma"), 0)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currLumaTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progPyrFlowRefine, "uCurrLuma"), 1)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, coarseFlowTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progPyrFlowRefine, "uCoarseFlow"), 2)
-
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowFusedTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowMedian, "uFlowTex"), 0)
         GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progPyrFlowRefine, "uLevelTexelSize"),
-            1f / levelW,
-            1f / levelH
+            GLES20.glGetUniformLocation(progFlowMedian, "uTexelSize"),
+            1f / BM_W,
+            1f / BM_H
         )
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progPyrFlowRefine, "uCoarseTexelSize"),
-            1f / coarseW,
-            1f / coarseH
-        )
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowRefine, "uSearchRadiusMul"), searchRadiusMul)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowRefine, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowRefine, "uFlowBias"), flowBias)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progPyrFlowRefine, "uFlowScale"), flowScale)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-    }
-
-    private fun drawFlowBidirFusionPass(
-        fwdTex: Int,
-        bwdTex: Int,
-        coarsePrevTex: Int,
-        coarseCurrTex: Int,
-        sceneCutThreshold: Float,
-        flowBias: Float,
-        flowScale: Float
-    ) {
-        GLES20.glUseProgram(progFlowBidirFusion)
-        bindQuad(progFlowBidirFusion)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fwdTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowBidirFusion, "uFwdFlowTex"), 0)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, bwdTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowBidirFusion, "uBwdFlowTex"), 1)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, coarsePrevTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowBidirFusion, "uCoarsePrevLuma"), 2)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, coarseCurrTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowBidirFusion, "uCoarseCurrLuma"), 3)
-
-        GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progFlowBidirFusion, "uFlowTexelSize"),
-            1f / PYR_WIDTHS[2],
-            1f / PYR_HEIGHTS[2]
-        )
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowBidirFusion, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowBidirFusion, "uSceneCutThreshold"), sceneCutThreshold)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowBidirFusion, "uFlowBias"), flowBias)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowBidirFusion, "uFlowScale"), flowScale)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowBias"), if (useFp16Flow) 0f else 0.5f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowScale"), if (useFp16Flow) 1f else 0.5f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uMaxFlowUv"), GPU_MAX_FLOW_UV)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -1012,7 +850,7 @@ class SvpGlRenderer(
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTex"), 2)
 
-        val maxFlowUv = if (activeIsGpu) GPU_MAX_FLOW_UV else CpuMotionEstimator.MAX_FLOW_UV
+        val maxFlowUv = if (activeIsGpu) GPU_MAX_FLOW_UV else lastCpuMaxFlowUv
         val flowBias = if (activeIsGpu && useFp16Flow) 0.0f else 0.5f
         val flowScale = if (activeIsGpu && useFp16Flow) 1.0f else 0.5f
 
@@ -1020,9 +858,12 @@ class SvpGlRenderer(
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uMaxFlowUv"), maxFlowUv)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowBias"), flowBias)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowScale"), flowScale)
+        // Both the GPU block-match and the CPU estimator now produce a single forward flow whose .a
+        // channel carries a divergence/occlusion measure, so the present pass uses the proven
+        // CPU-style occlusion branch for both.
         GLES20.glUniform1f(
             GLES20.glGetUniformLocation(progMcfiPresent, "uIsBidirGpuFlow"),
-            if (activeIsGpu) 1f else 0f
+            0f
         )
         GLES20.glUniform1f(
             GLES20.glGetUniformLocation(progMcfiPresent, "uArtifactMaskStrength"),
@@ -1212,25 +1053,18 @@ class SvpGlRenderer(
     }
 
     private fun createFlowResources() {
-        for (slot in 0..1) {
-            for (lvl in 0 until PYR_LEVELS) {
-                val pair = createFboWithTexture(PYR_WIDTHS[lvl], PYR_HEIGHTS[lvl], fp16 = false)
-                pyrFbos[slot][lvl] = pair.first
-                pyrTexs[slot][lvl] = pair.second
-            }
-        }
-        for (lvl in 0 until PYR_LEVELS) {
-            val fwd = createFboWithTexture(PYR_WIDTHS[lvl], PYR_HEIGHTS[lvl], fp16 = useFp16Flow)
-            flowFwdFbos[lvl] = fwd.first
-            flowFwdTexs[lvl] = fwd.second
-
-            val bwd = createFboWithTexture(PYR_WIDTHS[lvl], PYR_HEIGHTS[lvl], fp16 = useFp16Flow)
-            flowBwdFbos[lvl] = bwd.first
-            flowBwdTexs[lvl] = bwd.second
-        }
-        val fused = createFboWithTexture(PYR_WIDTHS[2], PYR_HEIGHTS[2], fp16 = useFp16Flow)
+        // Single-level block-matching flow field at BM_W x BM_H (8-bit, matching the CPU layout).
+        val fused = createFboWithTexture(BM_W, BM_H, fp16 = false)
         flowFusedFbo = fused.first
         flowFusedTex = fused.second
+
+        val median = createFboWithTexture(BM_W, BM_H, fp16 = false)
+        flowMedianFbo = median.first
+        flowMedianTex = median.second
+
+        val luma = createFboWithTexture(BM_W, BM_H, fp16 = false)
+        bmLumaFbo = luma.first
+        bmLumaTex = luma.second
 
         val cpuPair = createFboWithTexture(CPU_LUMA_W, CPU_LUMA_H, fp16 = false)
         cpuLumaFbo = cpuPair.first
@@ -1284,10 +1118,9 @@ class SvpGlRenderer(
     private fun compileAllPrograms() {
         progOesToRgba = linkProgram(OpticalFlowShaders.EXTERNAL_OES_VS, OpticalFlowShaders.EXTERNAL_TO_RGBA_FS)
         progLumaGrad = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.LUMA_GRADIENT_FS)
-        progDownsamplePyr = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.DOWNSAMPLE_LUMA_GRAD_FS)
-        progPyrFlowCoarse = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.PYR_FLOW_COARSE_FS)
-        progPyrFlowRefine = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.PYR_FLOW_REFINE_FS)
-        progFlowBidirFusion = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.FLOW_BIDIR_FUSION_FS)
+        progFlowMedian = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.FLOW_MEDIAN_FS)
+        progLumaPack = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.LUMA_PACK_FS)
+        progBlockMatch = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.BLOCK_MATCH_FS)
         progMcfiPresent = linkProgram(OpticalFlowShaders.PRESENT_ASPECT_VS, OpticalFlowShaders.MCFI_WARP_PRESENT_FS)
     }
 

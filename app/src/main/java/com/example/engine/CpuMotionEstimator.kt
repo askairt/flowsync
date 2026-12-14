@@ -17,7 +17,7 @@ import kotlin.math.min
  * Performs:
  * 1. Global frame SAD scene-cut detection.
  * 2. Parallelized Large-Diamond -> Small-Diamond Search Pattern (LDSP/SDSP) block matching
- *    across Android CPU cores.
+ *    across Android CPU cores, with bounded (early-exit) SAD evaluation.
  * 3. Parabolic sub-pixel motion vector refinement.
  * 4. 3x3 spatial vector median regularization & occlusion divergence estimation to suppress halos.
  */
@@ -29,7 +29,16 @@ class CpuMotionEstimator {
         val rgbaFlowBytes: ByteArray,
         val isSceneCut: Boolean,
         val avgMotionPx: Float,
-        val computeTimeMs: Float
+        val computeTimeMs: Float,
+        /**
+         * Maximum motion-vector magnitude (in normalized UV units) that [rgbaFlowBytes] can
+         * represent. A single value scales both axes, so it must cover the larger of
+         * `searchRadius / width` and `searchRadius / height`. Passing this back to the warp
+         * shader keeps vertical motion from being clipped: the previous fixed [MAX_FLOW_UV]
+         * constant only matched the horizontal search range on a 16:9 luma buffer, silently
+         * saturating (and mis-warping) vertical pans and scrolling content.
+         */
+        val maxFlowUv: Float = MAX_FLOW_UV
     )
 
     companion object {
@@ -41,6 +50,10 @@ class CpuMotionEstimator {
         private val SDSP_DX = intArrayOf(0, 0, 1, 0, -1)
         private val SDSP_DY = intArrayOf(0, -1, 0, 1, 0)
 
+        /**
+         * Fallback normalisation constant retained for source compatibility. Live callers should
+         * prefer [CpuFlowResult.maxFlowUv], which is derived from the active search radius.
+         */
         const val MAX_FLOW_UV = 0.085f
     }
 
@@ -66,6 +79,9 @@ class CpuMotionEstimator {
             MotionVectorGrid.BALANCED_12PX -> 9
             MotionVectorGrid.COARSE_16PX -> 11
         }
+
+        // One UV scale that covers the whole search range on both axes (+0.5px sub-pixel headroom).
+        val maxFlowUv = (searchRadius + 0.5f) / min(width, height).coerceAtLeast(1).toFloat()
 
         val cols = max(4, width / blockSize)
         val rows = max(4, height / blockSize)
@@ -109,7 +125,8 @@ class CpuMotionEstimator {
                 rgbaFlowBytes = zeroRgba,
                 isSceneCut = true,
                 avgMotionPx = 0f,
-                computeTimeMs = elapsedMs
+                computeTimeMs = elapsedMs,
+                maxFlowUv = maxFlowUv
             )
         }
 
@@ -125,19 +142,23 @@ class CpuMotionEstimator {
             val startRow = workerIdx * rowsPerWorker
             val endRow = min(rows, startRow + rowsPerWorker)
             async(Dispatchers.Default) {
+                // Reused per worker: clamped column indices for the shifted "current" block.
+                val xIdx = IntArray(blockSize)
                 for (by in startRow until endRow) {
-                    val py = by * blockSize
+                    val py = min(by * blockSize, max(0, height - blockSize))
                     for (bx in 0 until cols) {
-                        val px = bx * blockSize
+                        val px = min(bx * blockSize, max(0, width - blockSize))
                         val blockIndex = by * cols + bx
 
                         // Zero-motion baseline SAD (gives slight stability preference to static backgrounds)
-                        val zeroSad = computeBlockSad(prevLuma, currLuma, width, height, px, py, 0, 0, blockSize)
+                        val zeroSad = blockSad(
+                            prevLuma, currLuma, width, height, px, py, 0, 0, blockSize, Int.MAX_VALUE, xIdx
+                        )
                         var bestDx = 0
                         var bestDy = 0
                         var bestSad = zeroSad - (blockSize * blockSize * 2) // small static bias
 
-                        // Coarse LDSP iterations
+                        // Coarse LDSP iterations (bounded SAD aborts early once it cannot win)
                         var cx = 0
                         var cy = 0
                         for (iter in 0 until 4) {
@@ -148,7 +169,9 @@ class CpuMotionEstimator {
                                 val tx = cx + LDSP_DX[p]
                                 val ty = cy + LDSP_DY[p]
                                 if (abs(tx) > searchRadius || abs(ty) > searchRadius) continue
-                                val sad = computeBlockSad(prevLuma, currLuma, width, height, px, py, tx, ty, blockSize)
+                                val sad = blockSad(
+                                    prevLuma, currLuma, width, height, px, py, tx, ty, blockSize, bestSad, xIdx
+                                )
                                 if (sad < bestSad) {
                                     bestSad = sad
                                     bestDx = tx
@@ -168,7 +191,9 @@ class CpuMotionEstimator {
                             val tx = bestDx + SDSP_DX[p]
                             val ty = bestDy + SDSP_DY[p]
                             if (abs(tx) > searchRadius || abs(ty) > searchRadius) continue
-                            val sad = computeBlockSad(prevLuma, currLuma, width, height, px, py, tx, ty, blockSize)
+                            val sad = blockSad(
+                                prevLuma, currLuma, width, height, px, py, tx, ty, blockSize, bestSad, xIdx
+                            )
                             if (sad < bestSad) {
                                 bestSad = sad
                                 bestDx = tx
@@ -176,11 +201,19 @@ class CpuMotionEstimator {
                             }
                         }
 
-                        // Parabolic sub-pixel refinement along X and Y
-                        val sadLeft = computeBlockSad(prevLuma, currLuma, width, height, px, py, bestDx - 1, bestDy, blockSize)
-                        val sadRight = computeBlockSad(prevLuma, currLuma, width, height, px, py, bestDx + 1, bestDy, blockSize)
-                        val sadUp = computeBlockSad(prevLuma, currLuma, width, height, px, py, bestDx, bestDy - 1, blockSize)
-                        val sadDown = computeBlockSad(prevLuma, currLuma, width, height, px, py, bestDx, bestDy + 1, blockSize)
+                        // Parabolic sub-pixel refinement along X and Y (exact SADs required here)
+                        val sadLeft = blockSad(
+                            prevLuma, currLuma, width, height, px, py, bestDx - 1, bestDy, blockSize, Int.MAX_VALUE, xIdx
+                        )
+                        val sadRight = blockSad(
+                            prevLuma, currLuma, width, height, px, py, bestDx + 1, bestDy, blockSize, Int.MAX_VALUE, xIdx
+                        )
+                        val sadUp = blockSad(
+                            prevLuma, currLuma, width, height, px, py, bestDx, bestDy - 1, blockSize, Int.MAX_VALUE, xIdx
+                        )
+                        val sadDown = blockSad(
+                            prevLuma, currLuma, width, height, px, py, bestDx, bestDy + 1, blockSize, Int.MAX_VALUE, xIdx
+                        )
 
                         val denomX = (sadLeft - 2 * bestSad + sadRight).toFloat()
                         val subX = if (abs(denomX) > 4f) {
@@ -230,15 +263,13 @@ class CpuMotionEstimator {
                     }
                 }
 
-                neighX.sort()
-                neighY.sort()
-                val medVx = neighX[4]
-                val medVy = neighY[4]
+                val medVx = medianOfNine(neighX)
+                val medVy = medianOfNine(neighY)
 
                 motionMagSum += hypot(medVx * width, medVy * height)
 
-                val encX = (((medVx / MAX_FLOW_UV) * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).toInt()
-                val encY = (((medVy / MAX_FLOW_UV) * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).toInt()
+                val encX = (((medVx / maxFlowUv) * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).toInt()
+                val encY = (((medVy / maxFlowUv) * 0.5f + 0.5f).coerceIn(0f, 1f) * 255f).toInt()
                 val encConf = (rawConf[centerIdx].coerceIn(0f, 1f) * 255f).toInt()
                 val encDiv = ((divSum / (9f * 0.025f)).coerceIn(0f, 1f) * 255f).toInt()
 
@@ -257,11 +288,20 @@ class CpuMotionEstimator {
             rgbaFlowBytes = rgba,
             isSceneCut = false,
             avgMotionPx = if (totalBlocks > 0) motionMagSum / totalBlocks else 0f,
-            computeTimeMs = elapsedMs
+            computeTimeMs = elapsedMs,
+            maxFlowUv = maxFlowUv
         )
     }
 
-    private fun computeBlockSad(
+    /**
+     * Sum of absolute differences between the (unshifted, always in-bounds) previous block and the
+     * `curr` block shifted by (dx, dy). Evaluation aborts as soon as the running sum reaches
+     * [bound], which is safe because the result is only ever compared with `< bestSad`.
+     *
+     * `xIdx` is a scratch buffer of size `blockSize` reused across calls to hoist the current-frame
+     * column clamp out of the innermost loop.
+     */
+    private fun blockSad(
         prev: ByteArray,
         curr: ByteArray,
         width: Int,
@@ -270,23 +310,50 @@ class CpuMotionEstimator {
         py: Int,
         dx: Int,
         dy: Int,
-        blockSize: Int
+        blockSize: Int,
+        bound: Int,
+        xIdx: IntArray
     ): Int {
+        var i = 0
+        while (i < blockSize) {
+            val xc = px + i + dx
+            xIdx[i] = if (xc < 0) 0 else if (xc >= width) width - 1 else xc
+            i++
+        }
+
         var sad = 0
-        for (j in 0 until blockSize) {
-            val y0 = (py + j).coerceIn(0, height - 1)
-            val y1 = (py + j + dy).coerceIn(0, height - 1)
-            val r0 = y0 * width
-            val r1 = y1 * width
-            for (i in 0 until blockSize) {
-                val x0 = (px + i).coerceIn(0, width - 1)
-                val x1 = (px + i + dx).coerceIn(0, width - 1)
-                val pVal = prev[r0 + x0].toInt() and 0xFF
-                val cVal = curr[r1 + x1].toInt() and 0xFF
-                sad += abs(pVal - cVal)
+        var j = 0
+        while (j < blockSize) {
+            val yc = py + j + dy
+            val cRow = (if (yc < 0) 0 else if (yc >= height) height - 1 else yc) * width
+            val pRow = (py + j) * width + px
+            i = 0
+            while (i < blockSize) {
+                val d = (prev[pRow + i].toInt() and 0xFF) - (curr[cRow + xIdx[i]].toInt() and 0xFF)
+                sad += if (d < 0) -d else d
+                if (sad >= bound) return sad
+                i++
             }
+            j++
         }
         return sad
+    }
+
+    /**
+     * In-place ascending insertion sort of the 9 samples, returning the median. Avoids the
+     * `java.util.Arrays.sort` call overhead on this very hot per-block path.
+     */
+    private fun medianOfNine(a: FloatArray): Float {
+        for (i in 1 until 9) {
+            val v = a[i]
+            var j = i - 1
+            while (j >= 0 && a[j] > v) {
+                a[j + 1] = a[j]
+                j--
+            }
+            a[j + 1] = v
+        }
+        return a[4]
     }
 
     /**
