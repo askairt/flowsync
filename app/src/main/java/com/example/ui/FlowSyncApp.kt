@@ -41,8 +41,11 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -116,6 +119,7 @@ fun FlowSyncApp(
     onCapabilitiesDetected: (GpuCapabilities) -> Unit,
     onTelemetryUpdate: (InterpolationTelemetry) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onStopAndClosePlayback: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
     onSelectQuality: (QualityOption) -> Unit,
@@ -183,43 +187,82 @@ fun FlowSyncApp(
                 WindowInsets.safeDrawing
             },
             bottomBar = {
-                if (showChrome && !useNavRail) {
+                val showMiniBar = showChrome &&
+                    uiState.activeTab != AppTab.PLAYER &&
+                    uiState.currentMedia != null
+                if (showMiniBar || (showChrome && !useNavRail)) {
                     Column {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
-                        )
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            tonalElevation = 0.dp
-                        ) {
-                            NAV_ITEMS.forEach { item ->
-                                val selected = uiState.activeTab == item.tab
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { onSelectTab(item.tab) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = stringResource(item.labelRes)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = stringResource(item.labelRes),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                    ),
-                                    modifier = Modifier.testTag(item.tag)
+                        if (showMiniBar) {
+                            val activeMedia = uiState.currentMedia
+                            if (activeMedia != null) {
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.StartToEnd ||
+                                            value == SwipeToDismissBoxValue.EndToStart
+                                        ) {
+                                            onStopAndClosePlayback()
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
                                 )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromStartToEnd = true,
+                                    enableDismissFromEndToStart = true,
+                                    backgroundContent = {},
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    NowPlayingMiniBar(
+                                        media = activeMedia,
+                                        isPlaying = uiState.isPlaying,
+                                        isBuffering = uiState.isBuffering,
+                                        onTogglePlayPause = onTogglePlayPause,
+                                        onOpenPlayer = { onSelectTab(AppTab.PLAYER) }
+                                    )
+                                }
+                            }
+                        }
+                        if (showChrome && !useNavRail) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant
+                            )
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                NAV_ITEMS.forEach { item ->
+                                    val selected = uiState.activeTab == item.tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { onSelectTab(item.tab) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = stringResource(item.labelRes)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = stringResource(item.labelRes),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                        ),
+                                        modifier = Modifier.testTag(item.tag)
+                                    )
+                                }
                             }
                         }
                     }
@@ -349,22 +392,6 @@ fun FlowSyncApp(
                             onOpenUpdate = onOpenUpdate,
                             onCheckForUpdates = onCheckForUpdates
                         )
-
-                        val showMiniBar = showChrome &&
-                            uiState.activeTab != AppTab.PLAYER &&
-                            uiState.currentMedia != null
-                        if (showMiniBar) {
-                            NowPlayingMiniBar(
-                                media = uiState.currentMedia,
-                                isPlaying = uiState.isPlaying,
-                                isBuffering = uiState.isBuffering,
-                                onTogglePlayPause = onTogglePlayPause,
-                                onOpenPlayer = { onSelectTab(AppTab.PLAYER) },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
-                        }
                     }
                 }
             }
@@ -409,6 +436,7 @@ private fun ActiveTabContent(
     onCapabilitiesDetected: (GpuCapabilities) -> Unit,
     onTelemetryUpdate: (InterpolationTelemetry) -> Unit,
     onTogglePlayPause: () -> Unit,
+    onStopAndClosePlayback: () -> Unit = {},
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
     onSelectQuality: (QualityOption) -> Unit,
@@ -557,6 +585,7 @@ private fun NowPlayingMiniBar(
     isPlaying: Boolean,
     isBuffering: Boolean,
     onTogglePlayPause: () -> Unit,
+    onStopAndClosePlayback: () -> Unit = {},
     onOpenPlayer: () -> Unit,
     modifier: Modifier = Modifier
 ) {

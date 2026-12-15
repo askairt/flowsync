@@ -2253,6 +2253,31 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Stops playback completely, clears ExoPlayer media items, and dismisses the Now Playing bar. */
+    fun stopAndClosePlayback() {
+        viewModelScope.launch(Dispatchers.Main) {
+            exoPlayer?.apply {
+                playWhenReady = false
+                stop()
+                clearMediaItems()
+            }
+            FlowSyncPlaybackService.stop(appContext)
+            _uiState.update {
+                it.copy(
+                    currentMedia = null,
+                    isPlaying = false,
+                    isBuffering = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    isControlsLocked = false,
+                    abLoopStartMs = null,
+                    abLoopEndMs = null
+                )
+            }
+            syncPlaybackBridge(startServiceIfNeeded = false)
+        }
+    }
+
     private fun registerPlaybackBridgeCallbacks() {
         PlaybackBridge.callbacks = object : PlaybackBridgeCallbacks {
             override fun onTogglePlayPause() = togglePlayPause()

@@ -261,6 +261,7 @@ class MainActivity : ComponentActivity() {
                     onCapabilitiesDetected = viewModel::onGpuCapabilitiesDetected,
                     onTelemetryUpdate = viewModel::onTelemetryUpdate,
                     onTogglePlayPause = viewModel::togglePlayPause,
+                    onStopAndClosePlayback = viewModel::stopAndClosePlayback,
                     onSeekTo = viewModel::seekTo,
                     onSeekBy = viewModel::seekBy,
                     onSelectQuality = viewModel::selectQuality,
