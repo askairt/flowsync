@@ -97,7 +97,9 @@ internal fun PortraitStudioConsole(
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = modifier.background(MaterialTheme.colorScheme.background),
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("player_studio_console"),
         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {

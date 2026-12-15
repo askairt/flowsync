@@ -1325,8 +1325,10 @@ private fun LiveTelemetryBadge(
     }
 }
 
+// Internal (not private) so FlowSyncUiSmokeTest can drive the HUD in isolation: the overlay owns no
+// player state beyond uiState, so it composes fine without ExoPlayer or a GLSurfaceView.
 @Composable
-private fun PlayerControlsOverlay(
+internal fun PlayerControlsOverlay(
     uiState: FlowSyncUiState,
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,

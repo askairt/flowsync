@@ -62,6 +62,9 @@ jobs:
       - name: Run FlowSyncCoreUnitTest
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.FlowSyncCoreUnitTest" --stacktrace
 
+      - name: Run FlowSyncUiSmokeTest
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.FlowSyncUiSmokeTest" --stacktrace
+
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
