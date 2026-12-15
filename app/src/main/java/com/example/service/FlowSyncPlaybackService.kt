@@ -69,6 +69,15 @@ class FlowSyncPlaybackService : Service() {
         const val ACTION_STOP = "com.example.service.ACTION_STOP"
 
         fun startOrUpdate(context: Context) {
+            // Never promote the service to the foreground when nothing is actually playing: on
+            // Android 12+ a foreground start that is followed by an immediate stop is what produced
+            // ForegroundServiceDidNotStartInTimeException. An already-running service is always
+            // allowed to receive updated state.
+            val snapshot = PlaybackBridge.state
+            if (!PlaybackBridge.isServiceRunning && !snapshot.isPlaying) {
+                Log.d(TAG, "Skipping foreground start: playback is idle")
+                return
+            }
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, FlowSyncPlaybackService::class.java).apply {
                 action = ACTION_SYNC
@@ -113,6 +122,11 @@ class FlowSyncPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 12+ kills the process with ForegroundServiceDidNotStartInTimeException when
+        // startForegroundService() is not followed by startForeground() within the timeout.
+        // Promote FIRST, unconditionally, before any action handling, early return or stopSelf().
+        promoteToForeground(PlaybackBridge.state)
+
         when (intent?.action) {
             ACTION_TOGGLE_PLAY_PAUSE -> PlaybackBridge.callbacks?.onTogglePlayPause()
             ACTION_NEXT -> PlaybackBridge.callbacks?.onPlayNext()
@@ -126,7 +140,20 @@ class FlowSyncPlaybackService : Service() {
 
         val snapshot = PlaybackBridge.state
         syncMediaSession(snapshot)
-        val notification = buildNotification(snapshot)
+        // Refresh the notification with the latest metadata/actions now that the action ran.
+        promoteToForeground(snapshot)
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Calls startForeground() with a best-effort notification. A notification build failure must
+     * never skip the foreground promotion, so a minimal notification is used as the last resort.
+     */
+    private fun promoteToForeground(snapshot: PlaybackBridgeState) {
+        val notification = runCatching { buildNotification(snapshot) }.getOrElse { err ->
+            Log.w(TAG, "Notification build failed (${err.message}); using minimal notification")
+            buildMinimalNotification(snapshot)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -140,7 +167,21 @@ class FlowSyncPlaybackService : Service() {
         }.onFailure { err ->
             Log.w(TAG, "startForeground failed: ${err.message}")
         }
-        return START_NOT_STICKY
+    }
+
+    private fun buildMinimalNotification(state: PlaybackBridgeState): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(state.title.ifBlank { getString(R.string.app_name) })
+            .setContentText(state.author.ifBlank { getString(R.string.app_name) })
+            .setOngoing(false)
+            .build()
     }
 
     override fun onDestroy() {

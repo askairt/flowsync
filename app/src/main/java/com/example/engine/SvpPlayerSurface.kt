@@ -55,6 +55,7 @@ fun SvpPlayerSurface(
     panOffsetY: Float,
     videoWidth: Int,
     videoHeight: Int,
+    sourceFrameRate: Float = 0f,
     isPlaying: Boolean,
     streamResetToken: Int,
     displayRefreshRates: List<Float>,
@@ -170,6 +171,11 @@ fun SvpPlayerSurface(
 
     LaunchedEffect(videoWidth, videoHeight) {
         renderer.updateVideoSize(videoWidth, videoHeight)
+        glSurfaceView.requestRender()
+    }
+
+    LaunchedEffect(sourceFrameRate) {
+        renderer.setNominalSourceFps(sourceFrameRate)
         glSurfaceView.requestRender()
     }
 

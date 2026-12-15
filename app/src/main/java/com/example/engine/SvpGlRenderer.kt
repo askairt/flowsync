@@ -266,15 +266,16 @@ class SvpGlRenderer(
     private var lastDecodedWallNs = 0L
     private var lastDecodedPtsNs = 0L
     private var smoothedSourceIntervalNs = 41_666_667f // default 24fps
+    @Volatile private var nominalSourceFps = 0f
     private var sceneCutDetected = false
 
     // Output telemetry & pacing
     private var lastTelemetryEmitNs = 0L
-    private var outputFramesInWindow = 0
+    private val fpsSampler = FpsWindowSampler()
+    private val sourceCadence = SourceCadenceEstimator()
     private var totalInterpolatedFrames = 0L
     private var smoothedFrameTimeMs = 16.6f
     private var smoothedFlowTimeMs = 1.6f
-    private val fpsHistoryRing = ArrayDeque<Float>(30)
 
     fun updateConfig(config: SvpConfig) {
         configRef.set(config)
@@ -285,6 +286,14 @@ class SvpGlRenderer(
             videoWidth = width
             videoHeight = height
         }
+    }
+
+    /**
+     * Declared frame rate of the video track. When known it anchors the source cadence, so a decoder
+     * frame drop no longer makes the HUD report 20 fps on a 30 fps stream (and flip the target rate).
+     */
+    fun setNominalSourceFps(fps: Float) {
+        nominalSourceFps = if (fps.isFinite() && fps in 1f..240f) fps else 0f
     }
 
     fun updateViewportTransform(mode: VideoScaleMode, zoom: Float, panX: Float, panY: Float) {
@@ -303,10 +312,23 @@ class SvpGlRenderer(
         lastDecodedWallNs = 0L
         lastDecodedPtsNs = 0L
         sceneCutDetected = true
+        // A new stream must not inherit the previous stream's cadence / FPS history
+        sourceCadence.clear()
+        fpsSampler.reset()
+        lastTelemetryEmitNs = 0L
     }
 
     fun currentSourceFps(): Float {
-        return (1_000_000_000f / smoothedSourceIntervalNs).coerceIn(12f, 120f)
+        val measured = 1_000_000_000f / smoothedSourceIntervalNs
+        val nominal = nominalSourceFps
+        val fps = if (nominal > 1f) {
+            // Follow the real cadence only when the measurement clearly disagrees with the container
+            // (true variable-frame-rate or mislabelled content); otherwise the declared rate wins.
+            if (measured.isFinite() && measured in nominal * 0.88f..nominal * 1.12f) nominal else measured
+        } else {
+            measured
+        }
+        return fps.coerceIn(12f, 120f)
     }
 
     fun hasPendingDecodedFrame(): Boolean = frameAvailable.get()
@@ -533,19 +555,18 @@ class SvpGlRenderer(
         // 5. Update telemetry metrics
         val drawEndNs = System.nanoTime()
         val frameCostMs = (drawEndNs - drawStartNs) / 1_000_000f
-        smoothedFrameTimeMs = smoothedFrameTimeMs * 0.88f + frameCostMs * 0.12f
-        outputFramesInWindow++
+        smoothedFrameTimeMs = smoothedFrameTimeMs * 0.92f + frameCostMs * 0.08f
+
+        // Fixed 500 ms buckets with pause/buffer filtering: the old code flushed on the first frame
+        // after 300 ms (so every bucket length differed by one frame period) and also emitted
+        // near-zero samples for paused/buffering windows, which is what made the graph look jumpy.
+        val flushedSample = fpsSampler.onFrameRendered(drawEndNs, isPlaying = isPlaybackPlaying)
 
         if (lastTelemetryEmitNs == 0L) {
             lastTelemetryEmitNs = drawEndNs
-        } else if (drawEndNs - lastTelemetryEmitNs >= 300_000_000L) {
-            val windowSec = (drawEndNs - lastTelemetryEmitNs) / 1_000_000_000f
-            val measuredOutFps = (outputFramesInWindow / windowSec).coerceIn(0f, maxDisplayHz * 1.1f)
-            outputFramesInWindow = 0
+        } else if (flushedSample != null) {
             lastTelemetryEmitNs = drawEndNs
-
-            if (fpsHistoryRing.size >= 28) fpsHistoryRing.removeFirst()
-            fpsHistoryRing.addLast(measuredOutFps)
+            val measuredOutFps = flushedSample.coerceIn(0f, maxDisplayHz * 1.1f)
 
             val backendLabel = if (useGpuFlow) {
                 when {
@@ -572,7 +593,7 @@ class SvpGlRenderer(
                     videoWidth = videoWidth,
                     videoHeight = videoHeight,
                     interpolatedFramesTotal = totalInterpolatedFrames,
-                    fpsHistory = fpsHistoryRing.toList()
+                    fpsHistory = fpsSampler.history()
                 )
             )
         }
@@ -592,8 +613,11 @@ class SvpGlRenderer(
             val ptsDelta = if (ptsNs > 0L && lastDecodedPtsNs > 0L) abs(ptsNs - lastDecodedPtsNs) else 0L
             val wallDelta = wallNs - lastDecodedWallNs
             val sampleDelta = if (ptsDelta in 8_000_000L..120_000_000L) ptsDelta else wallDelta
-            if (sampleDelta in 8_000_000L..110_000_000L) {
-                smoothedSourceIntervalNs = smoothedSourceIntervalNs * 0.82f + sampleDelta * 0.18f
+            // Modal cadence with hysteresis instead of an EMA: dropped decoder frames no longer make
+            // a 30 fps stream report 20/25 fps (which dragged target FPS and interpolation gating).
+            if (sampleDelta in SourceCadenceEstimator.MIN_INTERVAL_NS..SourceCadenceEstimator.MAX_INTERVAL_NS) {
+                val cadenceNs = sourceCadence.add(sampleDelta)
+                if (cadenceNs > 0L) smoothedSourceIntervalNs = cadenceNs.toFloat()
             } else if (sampleDelta > 250_000_000L) {
                 isLargeJump = true
             }
@@ -641,7 +665,9 @@ class SvpGlRenderer(
 
                 sceneCutDetected = isLargeJump
                 val flowCostMs = (System.nanoTime() - flowStartNs) / 1_000_000f
-                smoothedFlowTimeMs = smoothedFlowTimeMs * 0.85f + flowCostMs * 0.15f
+                // Slower EMA: the flow pass only runs on decoded frames (24/s), so 0.15 made the
+                // FLOW stat chase per-frame DVFS/thermal variance.
+                smoothedFlowTimeMs = smoothedFlowTimeMs * 0.94f + flowCostMs * 0.06f
             } else {
                 // CPU Multi-Core Backend: render tiny 128x72 luma FBO and dispatch async CPU block-matching
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cpuLumaFbo)

@@ -23,6 +23,38 @@ data class ExternalStreamRequest(
     val hasExplicitTitle: Boolean = false
 )
 
+/**
+ * Structured result of parsing a raw media title (Intent extra, embedded container tag, shared
+ * text or URL segment) into what a person expects to read in the player HUD.
+ */
+data class ParsedMediaTitle(
+    val title: String,
+    val year: Int? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null
+) {
+    val isSeries: Boolean
+        get() = season != null || episode != null
+
+    /** `Movie Title (2024)` or `Series Name · S01E05 · Episode Title`. */
+    val formatted: String
+        get() = buildString {
+            append(title)
+            when {
+                season != null && episode != null ->
+                    append(String.format(Locale.US, " · S%02dE%02d", season, episode))
+                episode != null -> append(String.format(Locale.US, " · E%02d", episode))
+            }
+            if (!episodeTitle.isNullOrBlank()) {
+                append(" · ").append(episodeTitle)
+            }
+            if (!isSeries && year != null) {
+                append(" (").append(year).append(')')
+            }
+        }
+}
+
 object ExternalIntentParser {
 
     private val TITLE_EXTRA_KEYS = listOf(
@@ -38,6 +70,119 @@ object ExternalIntentParser {
         "display_name"
     )
 
+    private val EPISODE_TITLE_KEYS = listOf("episode_title", "episode_name", "ep_title")
+
+    // --- Structured title parsing ------------------------------------------------------------
+
+    private val SERIES_SXXEXX = Regex("(?i)\\bS(\\d{1,2})[\\s._\\-]?E(\\d{1,3})\\b")
+    private val SERIES_XFORMAT = Regex("(?i)\\b(\\d{1,2})[xX](\\d{1,3})\\b")
+    private val SERIES_LONG = Regex(
+        "(?i)\\bseason\\s*(\\d{1,2})\\s*[,._\\-]?\\s*(?:episode|ep)\\s*[._\\-]?\\s*(\\d{1,3})\\b"
+    )
+    private val SERIES_EP_ONLY = Regex("(?i)\\b(?:episode|ep)\\s*[._\\-]?\\s*(\\d{1,3})\\b")
+    private val YEAR_BRACKETED = Regex("[\\(\\[\\{](19|20)(\\d{2})[\\)\\]\\}]")
+    private val YEAR_STANDALONE = Regex("(?<![0-9])(19|20)(\\d{2})(?![0-9])")
+    private val BRACKET_TAG = Regex("\\[[^\\]]{1,24}\\]")
+    private val FILE_EXTENSION = Regex("(?i)\\.(mkv|mp4|avi|mov|m4v|webm|ts|m2ts|flv|wmv|mpg|mpeg)$")
+
+    /** Scene-release noise that must never reach the player title. */
+    private val RELEASE_NOISE = Regex(
+        "(?i)\\b(?:" +
+            "2160p|1440p|1080p|1080i|720p|576p|480p|360p|4k|uhd|" +
+            "web[._\\-]?dl|webrip|web|blu[._\\-]?ray|brrip|bdrip|hdtv|dvdrip|hdrip|remux|hdcam|cam|ts|tc|" +
+            "x265|x264|h[._\\-]?265|h[._\\-]?264|hevc|avc|av1|vp9|xvid|divx|" +
+            "aac(?:[._\\-]?\\d(?:[._]\\d)?)?|ac3|eac3|dts(?:[._\\-]?hd)?|ddp?(?:[._\\-]?\\d(?:[._]\\d)?)?|" +
+            "atmos|truehd|flac|opus|mp3|" +
+            "hdr10\\+?|hdr|dolby[._\\-]?vision|dv|sdr|10bit|8bit|" +
+            "proper|repack|extended|unrated|uncut|multi|dual[._\\-]?audio|subbed|dubbed|hardcoded|" +
+            "yts(?:[._\\-]?mx)?|yify|rarbg|eztv|galaxyrg|ntb" +
+            ")\\b"
+    )
+
+    /**
+     * Parses a raw title into title + year / season / episode, stripping release-group noise.
+     * Returns null for blank input or for opaque hash-like names so callers can fall back.
+     */
+    internal fun parseMediaTitle(raw: String?, episodeTitle: String? = null): ParsedMediaTitle? {
+        val cleaned = sanitizeTitle(raw) ?: return null
+
+        var season: Int? = null
+        var episode: Int? = null
+        SERIES_SXXEXX.find(cleaned)?.let { m ->
+            season = m.groupValues[1].toIntOrNull()
+            episode = m.groupValues[2].toIntOrNull()
+        }
+        if (season == null && episode == null) {
+            SERIES_LONG.find(cleaned)?.let { m ->
+                season = m.groupValues[1].toIntOrNull()
+                episode = m.groupValues[2].toIntOrNull()
+            }
+        }
+        if (season == null && episode == null) {
+            SERIES_XFORMAT.find(cleaned)?.let { m ->
+                season = m.groupValues[1].toIntOrNull()
+                episode = m.groupValues[2].toIntOrNull()
+            }
+        }
+        if (episode == null) {
+            SERIES_EP_ONLY.find(cleaned)?.let { m ->
+                episode = m.groupValues[1].toIntOrNull()
+            }
+        }
+
+        val year = (YEAR_BRACKETED.find(cleaned) ?: YEAR_STANDALONE.find(cleaned))
+            ?.value
+            ?.filter { it.isDigit() }
+            ?.toIntOrNull()
+            ?.takeIf { it in 1900..2099 }
+
+        val baseName = FILE_EXTENSION.replace(cleaned, " ")
+        // Trailing "-GROUP" release tag (RARBG/NTB/GROUP...) only when it really is a dashed suffix
+        val dashedGroup = Regex("-([A-Za-z0-9]{2,14})$").find(baseName.trim())?.groupValues?.get(1)
+
+        var text = baseName
+        // Series / year markers never belong to the display name
+        text = SERIES_SXXEXX.replace(text, " ")
+        text = SERIES_LONG.replace(text, " ")
+        text = SERIES_XFORMAT.replace(text, " ")
+        text = SERIES_EP_ONLY.replace(text, " ")
+        text = YEAR_BRACKETED.replace(text, " ")
+        // Standalone dotted year ("Movie.Name.2024.1080p") is part of the metadata, not the name
+        if (year != null) {
+            val withoutYear = text.replace(Regex("(?<![0-9])" + year + "(?![0-9])"), " ")
+            if (withoutYear.isNotBlank()) text = withoutYear
+        }
+        // Bracketed tags such as [YTS.MX], [4.4GB], [1080p] (a bracketed year is already gone above)
+        text = BRACKET_TAG.replace(text, " ")
+        text = RELEASE_NOISE.replace(text, " ")
+        if (!dashedGroup.isNullOrBlank() && !dashedGroup.any { it.isDigit() }) {
+            text = text.replace(Regex("(?i)\\b" + Regex.escape(dashedGroup) + "\\b"), " ")
+        }
+        text = text
+            .replace('_', ' ')
+            .replace(Regex("\\.(?=[^0-9])"), " ")
+            .replace(Regex("[\\s._\\-]+"), " ")
+            .trim(' ', '-', '.', '_', '|', '–', '—')
+            .trim()
+
+        if (text.isBlank()) return null
+        if (HASH_LIKE_REGEX.matches(text.replace(" ", ""))) return null
+        if (isGenericSegment(text.lowercase(Locale.US))) return null
+
+        val cleanedEpisodeTitle = sanitizeTitle(episodeTitle)
+        return ParsedMediaTitle(
+            title = text.take(120),
+            year = year,
+            season = season,
+            episode = episode,
+            episodeTitle = cleanedEpisodeTitle
+        )
+    }
+
+    /** Convenience wrapper used by the player HUD, notification and recent list. */
+    internal fun formatMediaTitle(raw: String?, episodeTitle: String? = null): String? =
+        parseMediaTitle(raw, episodeTitle)?.formatted
+
     private val GENERIC_STREAM_FILENAMES = setOf(
         "master", "index", "playlist", "manifest", "stream", "video", "media",
         "live", "hls", "dash", "prog_index", "chunklist", "playback", "play",
@@ -52,8 +197,11 @@ object ExternalIntentParser {
         val url = uri.toString().trim()
         if (url.isBlank()) return null
 
+        val episodeTitleExtra = extractEpisodeTitleFromBundle(intent.extras)
         val explicitTitle = extractTitleFromBundle(intent.extras)
-        val resolvedTitle = explicitTitle ?: fallbackLocalDisplayName?.let(::sanitizeTitle)
+        val resolvedTitle = explicitTitle
+            ?.let { formatMediaTitle(it, episodeTitleExtra) }
+            ?: fallbackLocalDisplayName?.let { formatMediaTitle(it, episodeTitleExtra) }
         val headers = extractHeadersFromBundle(intent.extras)
         val subtitles = extractSubtitlesFromBundle(intent.extras)
         val startPositionMs = extractStartPositionMs(intent.extras)
@@ -74,8 +222,12 @@ object ExternalIntentParser {
         val extractedUrl = YouTubeStreamResolver.extractUrlFromText(sharedText)
         if (extractedUrl.isBlank()) return null
 
-        val explicitTitle = extractTitleFromBundle(intent.extras)
+        val episodeTitleExtra = extractEpisodeTitleFromBundle(intent.extras)
+        // Only a real extra / shared-text caption counts as an explicit title; a URL-derived guess
+        // must stay non-explicit so embedded container metadata can still upgrade it later.
+        val rawTitle = extractTitleFromBundle(intent.extras)
             ?: extractTitleFromSharedText(sharedText, extractedUrl)
+        val explicitTitle = rawTitle?.let { formatMediaTitle(it, episodeTitleExtra) }
         val headers = extractHeadersFromBundle(intent.extras)
         val subtitles = extractSubtitlesFromBundle(intent.extras)
         val startPositionMs = extractStartPositionMs(intent.extras)
@@ -173,7 +325,8 @@ object ExternalIntentParser {
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
             if (prettified.length >= 2) {
-                return prettified.take(120)
+                // Scene-style folder names (Movie.2024.1080p.WEB-DL) become "Movie (2024)"
+                return formatMediaTitle(prettified) ?: prettified.take(120)
             }
         }
 
@@ -211,6 +364,17 @@ object ExternalIntentParser {
     private fun extractTitleFromBundle(extras: Bundle?): String? {
         if (extras == null) return null
         for (key in TITLE_EXTRA_KEYS) {
+            val value = extras.getCharSequence(key)?.toString()
+            val sanitized = sanitizeTitle(value)
+            if (sanitized != null) return sanitized
+        }
+        return null
+    }
+
+    /** Separate episode title extra (Jellyfin/Kodi/Stremio send this next to the series title). */
+    private fun extractEpisodeTitleFromBundle(extras: Bundle?): String? {
+        if (extras == null) return null
+        for (key in EPISODE_TITLE_KEYS) {
             val value = extras.getCharSequence(key)?.toString()
             val sanitized = sanitizeTitle(value)
             if (sanitized != null) return sanitized

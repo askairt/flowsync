@@ -789,6 +789,167 @@ class FlowSyncCoreUnitTest {
     }
 
     @Test
+    fun parsesMovieTitlesWithYearAndStripsReleaseNoise() {
+        val movie = com.example.stream.ExternalIntentParser.parseMediaTitle(
+            "Dune.Part.Two.2024.1080p.WEB-DL.x265.AAC5.1-GROUP.mkv"
+        )
+        assertEquals("Dune Part Two", movie?.title)
+        assertEquals(2024, movie?.year)
+        assertNull(movie?.season)
+        assertNull(movie?.episode)
+        assertEquals("Dune Part Two (2024)", movie?.formatted)
+
+        assertEquals(
+            "Movie Title (2024)",
+            com.example.stream.ExternalIntentParser.parseMediaTitle("Movie.Title.[2024].1080p")?.formatted
+        )
+        assertEquals(
+            "Some Film (1999)",
+            com.example.stream.ExternalIntentParser.parseMediaTitle("Some Film (1999)")?.formatted
+        )
+        // A resolution must never be mistaken for a year
+        assertNull(com.example.stream.ExternalIntentParser.parseMediaTitle("Holiday Clip 1080p 720p")?.year)
+        assertEquals(
+            "Holiday Clip",
+            com.example.stream.ExternalIntentParser.parseMediaTitle("Holiday Clip 1080p 720p")?.title
+        )
+    }
+
+    @Test
+    fun parsesSeriesTitlesInSxxExxXFormatAndLongForms() {
+        val sxxeyy = com.example.stream.ExternalIntentParser.parseMediaTitle(
+            "Show.Name.S01E05.1080p.WEB-DL.x264-GROUP.mkv"
+        )
+        assertEquals("Show Name", sxxeyy?.title)
+        assertEquals(1, sxxeyy?.season)
+        assertEquals(5, sxxeyy?.episode)
+        assertTrue(sxxeyy?.isSeries == true)
+        assertEquals("Show Name · S01E05", sxxeyy?.formatted)
+
+        val xFormat = com.example.stream.ExternalIntentParser.parseMediaTitle("Show.Name.2x07.720p.HDTV")
+        assertEquals(2, xFormat?.season)
+        assertEquals(7, xFormat?.episode)
+        assertEquals("Show Name · S02E07", xFormat?.formatted)
+
+        val longForm = com.example.stream.ExternalIntentParser.parseMediaTitle(
+            "Show Name Season 3 Episode 12 1080p WEB-DL"
+        )
+        assertEquals("Show Name", longForm?.title)
+        assertEquals(3, longForm?.season)
+        assertEquals(12, longForm?.episode)
+
+        val epOnly = com.example.stream.ExternalIntentParser.parseMediaTitle("Anime Series Ep 05 [1080p]")
+        assertNull(epOnly?.season)
+        assertEquals(5, epOnly?.episode)
+        assertEquals("Anime Series · E05", epOnly?.formatted)
+
+        // Episode title extras append after the episode code
+        val withEpisodeTitle = com.example.stream.ExternalIntentParser.parseMediaTitle(
+            "Show.Name.S01E05.1080p",
+            episodeTitle = "The Pilot"
+        )
+        assertEquals("Show Name · S01E05 · The Pilot", withEpisodeTitle?.formatted)
+    }
+
+    @Test
+    fun keepsReadableTitlesAndRejectsOpaqueOnes() {
+        // Already-clean names survive untouched
+        assertEquals(
+            "Tears of Steel",
+            com.example.stream.ExternalIntentParser.parseMediaTitle("Tears of Steel")?.title
+        )
+        assertEquals(
+            "Spider Man",
+            com.example.stream.ExternalIntentParser.parseMediaTitle("Spider Man (2002)")?.title
+        )
+
+        // Opaque hash / generic names must not be promoted to titles
+        assertNull(com.example.stream.ExternalIntentParser.parseMediaTitle("a1b2c3d4e5f6a7b8"))
+        assertNull(com.example.stream.ExternalIntentParser.parseMediaTitle("master"))
+        assertNull(com.example.stream.ExternalIntentParser.parseMediaTitle(null))
+
+        // URL fallback never surfaces the hash segment
+        val derived = com.example.stream.ExternalIntentParser.deriveTitleFromUrl(
+            "https://cdn.example.com/a1b2c3d4e5f6a7b8/master.m3u8"
+        )
+        assertFalse(derived.contains("a1b2c3d4e5f6a7b8"))
+
+        // Scene-style folder names are formatted through the same parser
+        assertEquals(
+            "Tears of Steel",
+            com.example.stream.ExternalIntentParser.deriveTitleFromUrl(
+                "https://cdn.example.com/movies/Tears_of_Steel/master.m3u8"
+            )
+        )
+        assertEquals(
+            "Movie Name (2023)",
+            com.example.stream.ExternalIntentParser.deriveTitleFromUrl(
+                "https://cdn.example.com/Movie.Name.2023.1080p.WEB-DL/index.m3u8"
+            )
+        )
+    }
+
+    @Test
+    fun samplesTelemetryInFixedBucketsAndSkipsIdleWindows() {
+        val sampler = com.example.engine.FpsWindowSampler(bucketNs = 500_000_000L, historyLimit = 3)
+        val frameNs = 10_000_000L // 100 fps so a bucket closes exactly on the 50th frame
+        var now = 0L
+        sampler.onFrameRendered(now)
+
+        // 50 frames of 10 ms = exactly 500 ms -> first sample lands on the bucket boundary
+        var sample: Float? = null
+        for (i in 1..50) {
+            now += frameNs
+            sampler.onFrameRendered(now)?.let { sample = it }
+        }
+        assertTrue("A full 500 ms bucket must produce a sample", sample != null)
+        assertEquals(100f, sample!!, 2f)
+
+        // A paused / buffering window produces no sample and no history entry
+        val historyBefore = sampler.history().size
+        now += 1_000_000_000L
+        assertNull(sampler.onFrameRendered(now))
+        assertNull(sampler.onFrameRendered(now + frameNs, isPlaying = false))
+        assertEquals(historyBefore, sampler.history().size)
+
+        // History stays capped at the configured limit
+        repeat(6) {
+            repeat(50) {
+                now += frameNs
+                sampler.onFrameRendered(now)
+            }
+        }
+        assertTrue(sampler.history().size <= 3)
+
+        sampler.reset()
+        assertTrue(sampler.history().isEmpty())
+    }
+
+    @Test
+    fun cadenceEstimatorIgnoresDroppedFramesAndSeeks() {
+        val cadence = com.example.engine.SourceCadenceEstimator(windowSize = 21, switchStreak = 3)
+        // 30 fps stream: 60% on-time frames, 40% dropped (50 ms gaps) - the case measured on device
+        // that made the HUD report 20/25 fps on a 30 fps stream.
+        repeat(12) { index ->
+            if (index % 5 == 0) cadence.add(50_000_000L) else cadence.add(33_333_333L)
+        }
+        assertEquals(33_333_333L, cadence.cadenceNs())
+
+        // A seek / buffer stall (out of the valid range) never reaches the estimator
+        cadence.add(400_000_000L)
+        assertEquals(33_333_333L, cadence.cadenceNs())
+
+        // A sustained real cadence change (24 fps) is followed once it dominates the window
+        repeat(20) { cadence.add(41_708_333L) }
+        assertEquals(41_708_333L, cadence.cadenceNs())
+        assertEquals(24f, 1_000_000_000f / cadence.cadenceNs(), 0.2f)
+
+        cadence.clear()
+        assertFalse(cadence.hasEstimate)
+        assertEquals(0, cadence.sampleCount())
+    }
+
+    @Test
     fun derivesPerAxisFlowRangeFromSearchRadius() {
         // Horizontal headroom is BM_RADIUS / BM_W, vertical is BM_RADIUS / BM_H; the whole point of
         // the vec2 range is that vertical gets its full radius instead of the horizontal scalar.

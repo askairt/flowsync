@@ -468,6 +468,7 @@ fun PlayerScreen(
                     panOffsetY = uiState.panOffsetY,
                     videoWidth = uiState.videoWidth,
                     videoHeight = uiState.videoHeight,
+                    sourceFrameRate = uiState.sourceFrameRate,
                     isPlaying = uiState.isPlaying,
                     streamResetToken = uiState.streamResetToken,
                     displayRefreshRates = displayRefreshRates,

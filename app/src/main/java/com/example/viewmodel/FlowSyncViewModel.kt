@@ -109,6 +109,8 @@ data class FlowSyncUiState(
     val videoWidth: Int = 1280,
     val videoHeight: Int = 720,
     val isVerticalVideo: Boolean = false,
+    /** Nominal container/track frame rate; keeps the SVP source-FPS readout from wobbling. */
+    val sourceFrameRate: Float = 0f,
     val manualZoom: Float = 1.0f,
     val panOffsetX: Float = 0f,
     val panOffsetY: Float = 0f,
@@ -323,7 +325,9 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                val embeddedTitle = ExternalIntentParser.sanitizeTitle(
+                // Embedded MP4/MKV title tags are often scene-style names
+                // ("Show.Name.S01E05.1080p.WEB-DL.x265") -> parse into "Show Name · S01E05".
+                val embeddedTitle = ExternalIntentParser.formatMediaTitle(
                     mediaMetadata.title?.toString() ?: mediaMetadata.displayTitle?.toString()
                 ) ?: return
                 val current = _uiState.value.currentMedia ?: return
@@ -401,6 +405,35 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         // to diagnose after the fact. Log state transitions and load failures so logcat always shows
         // whether a stall was a network wait, an HTTP error, or a decode fault.
         player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onTracksChanged(
+                eventTime: AnalyticsListener.EventTime,
+                tracks: Tracks
+            ) {
+                // The declared video track frame rate is stable, unlike a per-frame PTS estimate
+                // that follows decoder frame drops. The SVP HUD uses it as the source cadence.
+                val declaredFps = tracks.groups
+                    .asSequence()
+                    .filter { it.type == C.TRACK_TYPE_VIDEO }
+                    .flatMap { group ->
+                        (0 until group.length).asSequence().mapNotNull { index ->
+                            runCatching { group.getTrackFormat(index).frameRate }.getOrNull()
+                        }
+                    }
+                    .firstOrNull { it.isFinite() && it > 1f }
+                    ?: 0f
+                applyDeclaredVideoFrameRate(declaredFps, "onTracksChanged")
+            }
+
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                // Progressive MP4 streams usually carry no frame rate in the manifest; the container
+                // value only arrives with the first decoded input format.
+                applyDeclaredVideoFrameRate(format.frameRate, "onVideoInputFormatChanged")
+            }
+
             override fun onPlaybackStateChanged(
                 eventTime: AnalyticsListener.EventTime,
                 state: Int
@@ -430,6 +463,13 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         })
         exoPlayer = player
         audioEnhancement.attach(player.audioSessionId, _uiState.value.svpConfig.audioEnhancement)
+    }
+
+    private fun applyDeclaredVideoFrameRate(fps: Float, source: String) {
+        val sanitized = if (fps.isFinite() && fps in 1f..240f) fps else 0f
+        if (sanitized == _uiState.value.sourceFrameRate) return
+        Log.d(TAG, "declared video frameRate=$sanitized (§$source)")
+        _uiState.update { it.copy(sourceFrameRate = sanitized) }
     }
 
     private fun repeatModeFor(mode: LoopMode): Int =
@@ -1991,7 +2031,13 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             hasPrevious = st.hasPreviousInQueue,
             hasNext = st.hasNextInQueue
         )
-        if (startServiceIfNeeded && (st.svpConfig.backgroundAudioEnabled || st.isInPictureInPicture)) {
+        // Only promote to a foreground service when playback is genuinely active. Requesting a
+        // foreground start for an idle/ended player was the trigger for
+        // ForegroundServiceDidNotStartInTimeException (start then quick stop).
+        val shouldPromote = startServiceIfNeeded &&
+            (st.isPlaying || st.isInPictureInPicture) &&
+            (st.svpConfig.backgroundAudioEnabled || st.isInPictureInPicture)
+        if (shouldPromote) {
             FlowSyncPlaybackService.startOrUpdate(appContext)
         } else {
             FlowSyncPlaybackService.updateIfRunning(appContext)

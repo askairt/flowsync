@@ -479,6 +479,11 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> {
                 if (intent.type?.startsWith("text/") == true) {
                     val request = ExternalIntentParser.parseSendIntent(intent) ?: return
+                    android.util.Log.d(
+                        "FlowSyncIntent",
+                        "SEND title=\"${request.title}\" explicit=${request.hasExplicitTitle} " +
+                            "headers=${request.headers.size} positionMs=${request.startPositionMs}"
+                    )
                     viewModel.handleExternalStreamRequest(request)
                 }
             }
@@ -490,6 +495,14 @@ class MainActivity : ComponentActivity() {
                     null
                 }
                 val request = ExternalIntentParser.parseViewIntent(intent, localDisplayName) ?: return
+                // Intent parsing is invisible otherwise: log what an external player actually sent so
+                // a wrong/ugly title can be traced back to the sender or to the parser.
+                android.util.Log.d(
+                    "FlowSyncIntent",
+                    "VIEW title=\"${request.title}\" explicit=${request.hasExplicitTitle} " +
+                        "headers=${request.headers.size} positionMs=${request.startPositionMs} " +
+                        "subtitles=${request.subtitles.size}"
+                )
                 viewModel.handleExternalStreamRequest(request)
             }
         }
