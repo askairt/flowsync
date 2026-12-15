@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/drawable/ic_flowsync_fg_1797040282630.webp" alt="FlowSync logo" width="128" />
+  <img src="assets/logo.svg" alt="FlowSync logo" width="128" />
 </p>
 
 <h1 align="center">FlowSync</h1>
