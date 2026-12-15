@@ -175,11 +175,115 @@ data class PictureTuningConfig(
             sharpness < 0.01f
 }
 
+/**
+ * Subtitle presentation. Rendered live by [com.example.ui.PlayerScreen]'s cue overlay and edited in
+ * the Captions sheet / landscape sidebar.
+ */
 data class SubtitleStyleConfig(
     val delayMs: Long = 0L,
     val fontSizeSp: Float = 16f,
-    val bottomMarginDp: Int = 24,
-    val backdropOpacity: Float = 0.80f
+    /** ARGB colour of the glyphs (opaque white by default). */
+    val textColorArgb: Long = 0xFFFFFFFFL,
+    /** Backing plate opacity, 0 = no plate (outline only), 0.95 = near-opaque. */
+    val backgroundAlpha: Float = 0.80f,
+    /** Hard edge/displacement outline, used instead of a plate when the plate is transparent. */
+    val edgeOutline: Boolean = false,
+    /** Distance from the bottom of the video stage, in dp. */
+    val bottomPaddingDp: Int = 24
+) {
+    /** Keeps every field inside the range the UI and renderer are written for. */
+    fun clamped(): SubtitleStyleConfig = copy(
+        delayMs = delayMs.coerceIn(MIN_DELAY_MS, MAX_DELAY_MS),
+        fontSizeSp = fontSizeSp.coerceIn(MIN_FONT_SP, MAX_FONT_SP),
+        textColorArgb = textColorArgb and 0xFFFFFFFFL,
+        backgroundAlpha = backgroundAlpha.coerceIn(0f, 0.95f),
+        bottomPaddingDp = bottomPaddingDp.coerceIn(MIN_BOTTOM_DP, MAX_BOTTOM_DP)
+    )
+
+    /** Single-string persistence form so the style survives as one DataStore value. */
+    fun encode(): String = listOf(
+        delayMs,
+        fontSizeSp,
+        textColorArgb,
+        backgroundAlpha,
+        if (edgeOutline) 1 else 0,
+        bottomPaddingDp
+    ).joinToString(FIELD_SEPARATOR)
+
+    companion object {
+        const val FIELD_SEPARATOR = "|"
+        const val MIN_DELAY_MS = -5_000L
+        const val MAX_DELAY_MS = 5_000L
+        const val MIN_FONT_SP = 12f
+        const val MAX_FONT_SP = 26f
+        const val MIN_BOTTOM_DP = 8
+        const val MAX_BOTTOM_DP = 120
+
+        /** Returns null for blank/corrupt payloads so callers can fall back to legacy keys. */
+        fun decode(raw: String?): SubtitleStyleConfig? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split(FIELD_SEPARATOR)
+            if (parts.size < 6) return null
+            return runCatching {
+                SubtitleStyleConfig(
+                    delayMs = parts[0].trim().toLong(),
+                    fontSizeSp = parts[1].trim().toFloat(),
+                    textColorArgb = parts[2].trim().toLong(),
+                    backgroundAlpha = parts[3].trim().toFloat(),
+                    edgeOutline = parts[4].trim() == "1",
+                    bottomPaddingDp = parts[5].trim().toInt()
+                ).clamped()
+            }.getOrNull()
+        }
+    }
+}
+
+/** A loaded page of discovery/search results plus the cursor for the page that follows it. */
+data class DiscoveryPage(
+    val videos: List<DiscoveryVideo> = emptyList(),
+    val nextToken: String? = null
+)
+
+/** Page arithmetic for the discovery rail; pure so the pager behaviour is unit-testable. */
+object DiscoveryPager {
+    /** Upper bound on cached pages, so a long browsing session cannot grow without limit. */
+    const val MAX_CACHED_PAGES = 12
+
+    fun canGoPrevious(pageIndex: Int): Boolean = pageIndex > 0
+
+    fun canGoNext(currentPage: DiscoveryPage?): Boolean = !currentPage?.nextToken.isNullOrBlank()
+
+    fun pageLabel(pageIndex: Int): String = "Page ${pageIndex + 1}"
+
+    /** Appends [page] and drops the oldest entries once the cache cap is exceeded. */
+    fun append(pages: List<DiscoveryPage>, page: DiscoveryPage): List<DiscoveryPage> =
+        (pages + page).takeLast(MAX_CACHED_PAGES)
+}
+
+/** YouTube discovery rails shown on Home; the query is what actually hits NewPipe. */
+enum class DiscoveryCategory(val label: String, val query: String) {
+    K_POP_MV("K-Pop MV", "K-pop music video 4k"),
+    ANIME("Anime", "anime opening 4k"),
+    ACTION_TRAILERS("Action / Trailers", "action movie trailer 4k"),
+    GAMING("Gaming", "gaming highlights 4k"),
+    NATURE("Nature", "nature 4k drone");
+
+    companion object {
+        val DEFAULT = K_POP_MV
+
+        fun fromPersistedName(name: String?): DiscoveryCategory =
+            entries.find { it.name == name } ?: DEFAULT
+    }
+}
+
+/** One discoverable YouTube video (metadata only; resolved on play). */
+data class DiscoveryVideo(
+    val id: String,
+    val title: String,
+    val author: String = "",
+    val url: String,
+    val thumbnailUrl: String? = null,
+    val durationText: String = ""
 )
 
 data class VideoProgressEntry(

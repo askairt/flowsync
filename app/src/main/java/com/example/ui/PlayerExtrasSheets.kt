@@ -2,6 +2,7 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -64,6 +66,7 @@ import com.example.data.QueueMediaItem
 import com.example.data.SubtitleStyleConfig
 import com.example.ui.theme.CinemaOverlayInk
 import com.example.ui.theme.CinemaStageBlack
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -136,7 +139,7 @@ internal fun SubtitleSyncStyleSheet(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val previewBackdrop = Color.Black.copy(alpha = style.backdropOpacity.coerceIn(0f, 0.95f))
+            val previewBackdrop = Color.Black.copy(alpha = style.backgroundAlpha.coerceIn(0f, 0.95f))
             Surface(
                 color = previewBackdrop,
                 shape = RoundedCornerShape(8.dp)
@@ -147,15 +150,21 @@ internal fun SubtitleSyncStyleSheet(
                         fontSize = style.fontSizeSp.sp,
                         lineHeight = (style.fontSizeSp * 1.32f).sp,
                         fontWeight = FontWeight.SemiBold,
-                        shadow = if (style.backdropOpacity < 0.25f) {
-                            Shadow(
+                        shadow = when {
+                            style.edgeOutline -> Shadow(
+                                color = Color.Black,
+                                offset = Offset(1.6f, 1.6f),
+                                blurRadius = 0.6f
+                            )
+                            style.backgroundAlpha < 0.25f -> Shadow(
                                 color = Color.Black,
                                 offset = Offset(1.5f, 1.5f),
                                 blurRadius = 4f
                             )
-                        } else null
+                            else -> null
+                        }
                     ),
-                    color = CinemaOverlayInk,
+                    color = Color(style.textColorArgb),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
@@ -273,8 +282,8 @@ internal fun SubtitleSyncStyleSheet(
             ) {
                 listOf(12 to "Low", 24 to "Standard", 48 to "Raised", 76 to "High").forEach { (dpVal, label) ->
                     FilterChip(
-                        selected = style.bottomMarginDp == dpVal,
-                        onClick = { onUpdateSubtitleStyle { it.copy(bottomMarginDp = dpVal) } },
+                        selected = style.bottomPaddingDp == dpVal,
+                        onClick = { onUpdateSubtitleStyle { it.copy(bottomPaddingDp = dpVal) } },
                         label = { Text(label) },
                         colors = chipColors,
                         modifier = Modifier.testTag("subtitle_pos_$dpVal")
@@ -296,12 +305,115 @@ internal fun SubtitleSyncStyleSheet(
             ) {
                 listOf(0f to "Outline", 0.45f to "Soft", 0.80f to "Classic", 0.94f to "High Contrast").forEach { (alpha, label) ->
                     FilterChip(
-                        selected = kotlin.math.abs(style.backdropOpacity - alpha) < 0.08f,
-                        onClick = { onUpdateSubtitleStyle { it.copy(backdropOpacity = alpha) } },
+                        selected = kotlin.math.abs(style.backgroundAlpha - alpha) < 0.08f,
+                        onClick = { onUpdateSubtitleStyle { it.copy(backgroundAlpha = alpha) } },
                         label = { Text(label) },
                         colors = chipColors,
                         modifier = Modifier.testTag("subtitle_backdrop_${(alpha * 100).toInt()}")
                     )
+                }
+            }
+        }
+
+        // Text colour swatches
+        SubtitleColorRow(
+            selectedArgb = style.textColorArgb,
+            onSelect = { argb -> onUpdateSubtitleStyle { it.copy(textColorArgb = argb) } }
+        )
+
+        // Hard edge outline (independent of the backing plate)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.label_subtitle_outline),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Text(
+                    text = stringResource(R.string.subtitle_subtitle_outline),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = style.edgeOutline,
+                onCheckedChange = { enabled -> onUpdateSubtitleStyle { it.copy(edgeOutline = enabled) } },
+                modifier = Modifier.testTag("subtitle_outline_switch")
+            )
+        }
+
+        // Vertical lift (bottom padding) slider, beyond the presets above
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.label_subtitle_lift),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${style.bottomPaddingDp} dp",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = style.bottomPaddingDp.toFloat(),
+                onValueChange = { value ->
+                    onUpdateSubtitleStyle { it.copy(bottomPaddingDp = value.roundToInt()) }
+                },
+                valueRange = 8f..120f,
+                steps = 13,
+                modifier = Modifier.testTag("subtitle_lift_slider")
+            )
+        }
+    }
+}
+
+/** Preset glyph colours; the first swatch is plain white for normal viewing. */
+private val SubtitleSwatches = listOf(
+    "White" to 0xFFFFFFFFL,
+    "Warm" to 0xFFFCE9B0L,
+    "Cyan" to 0xFF7DE3F4L,
+    "Amber" to 0xFFF0B44BL,
+    "Lime" to 0xFFC6F06AL
+)
+
+@Composable
+private fun SubtitleColorRow(selectedArgb: Long, onSelect: (Long) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = stringResource(R.string.label_subtitle_color).uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SubtitleSwatches.forEach { (name, argb) ->
+                val selected = selectedArgb == argb
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(
+                            width = if (selected) 2.5.dp else 1.dp,
+                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
+                            shape = CircleShape
+                        )
+                        .clickable { onSelect(argb) }
+                        .testTag("subtitle_color_${name.lowercase()}")
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = name,
+                            tint = Color.Black.copy(alpha = 0.75f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }

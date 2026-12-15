@@ -39,6 +39,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.TargetFpsMode
 import com.example.stream.ExternalIntentParser
+import com.example.ui.AppUpdateDialog
 import com.example.ui.FlowSyncApp
 import com.example.ui.theme.FlowSyncTheme
 import com.example.viewmodel.AppTab
@@ -85,6 +86,7 @@ class MainActivity : ComponentActivity() {
             val systemInDarkTheme = isSystemInDarkTheme()
             val isDarkTheme = uiState.themeMode.isDark(systemInDarkTheme)
             var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+            var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
 
             // Runtime POST_NOTIFICATIONS launcher for Android 13+ background media controls
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -321,9 +323,47 @@ class MainActivity : ComponentActivity() {
                     onDismissYouTubeVerify = viewModel::dismissYouTubeVerifyDialog,
                     onRetryAfterYouTubeVerify = viewModel::retryAfterYouTubeVerify,
                     onVerifyCapturedMedia = viewModel::verifyYouTubeCandidate,
-                    onPlayCapturedYouTubeMedia = viewModel::playCapturedYouTubeMedia
+                    onPlayCapturedYouTubeMedia = viewModel::playCapturedYouTubeMedia,
+                    onSetDiscoveryCategory = viewModel::setDiscoveryCategory,
+                    onToggleDiscovery = viewModel::toggleDiscoveryCollapsed,
+                    onRefreshDiscovery = { viewModel.refreshDiscovery(force = true) },
+                    onOpenDiscoverySearch = viewModel::openDiscoverySearch,
+                    onCloseDiscoverySearch = viewModel::closeDiscoverySearch,
+                    onDiscoveryQueryChange = viewModel::setDiscoveryQuery,
+                    onRunDiscoverySearch = viewModel::runDiscoverySearch,
+                    onNextDiscoveryPage = viewModel::nextDiscoveryPage,
+                    onPreviousDiscoveryPage = viewModel::previousDiscoveryPage,
+                    onOpenUpdate = { showUpdateDialog = true },
+                    onCheckForUpdates = { viewModel.checkForUpdates(force = true) }
                 )
+
+                uiState.availableUpdate?.let { update ->
+                    if (showUpdateDialog) {
+                        AppUpdateDialog(
+                            update = update,
+                            onDismiss = {
+                                showUpdateDialog = false
+                                viewModel.dismissUpdateBanner()
+                            },
+                            onDownload = {
+                                showUpdateDialog = false
+                                openUpdateDownload(update)
+                            }
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    /** Opens the release page or the APK asset in whatever browser is installed. */
+    private fun openUpdateDownload(update: com.example.data.AppUpdateInfo) {
+        val target = update.apkUrl ?: update.releaseUrl
+        if (target.isBlank()) return
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+        }.onFailure { err ->
+            android.util.Log.w("FlowSyncUpdate", "Cannot open $target: ${err.message}")
         }
     }
 

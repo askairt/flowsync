@@ -147,13 +147,19 @@ internal fun PortraitStudioConsole(
 
         // 1. Essentials: interpolation on/off, motion profile, target frame rate.
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Single-line header: keeping the state inline with the kicker instead of stacking
+                // a second title row removes ~20dp of dead height from the console's first card.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text(
                             text = stringResource(R.string.label_interpolation_switch).uppercase(),
                             style = MaterialTheme.typography.labelSmall,
@@ -165,8 +171,14 @@ internal fun PortraitStudioConsole(
                             } else {
                                 stringResource(R.string.label_interpolation_on)
                             },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (config.targetFpsMode == TargetFpsMode.OFF) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            maxLines = 1
                         )
                     }
                     Switch(

@@ -20,6 +20,12 @@ private val Context.flowSyncDataStore: DataStore<Preferences> by preferencesData
     name = "flowsync_svp_prefs"
 )
 
+/** Discovery rail state that is not part of the SVP tuning config. */
+data class DiscoveryPreferences(
+    val category: DiscoveryCategory = DiscoveryCategory.DEFAULT,
+    val collapsed: Boolean = false
+)
+
 class PreferencesRepository(private val context: Context) {
 
     private object Keys {
@@ -46,6 +52,9 @@ class PreferencesRepository(private val context: Context) {
         val SUB_FONT_SP = floatPreferencesKey("sub_font_sp")
         val SUB_BOTTOM_DP = intPreferencesKey("sub_bottom_dp")
         val SUB_BACKDROP_OPACITY = floatPreferencesKey("sub_backdrop_opacity")
+        val SUBTITLE_STYLE = stringPreferencesKey("subtitle_style_config")
+        val DISCOVERY_CATEGORY = stringPreferencesKey("discovery_category")
+        val DISCOVERY_COLLAPSED = booleanPreferencesKey("discovery_collapsed")
         val AUDIO_ENHANCEMENT = stringPreferencesKey("audio_enhancement_config")
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val RECENT_STREAMS = stringPreferencesKey("recent_streams_json")
@@ -88,12 +97,15 @@ class PreferencesRepository(private val context: Context) {
                 warmth = (prefs[Keys.PIC_WARMTH] ?: 0.0f).coerceIn(-1.0f, 1.0f),
                 sharpness = (prefs[Keys.PIC_SHARPNESS] ?: 0.0f).coerceIn(0.0f, 1.0f)
             ),
-            subtitleStyle = SubtitleStyleConfig(
-                delayMs = (prefs[Keys.SUB_DELAY_MS] ?: 0L).coerceIn(-10_000L, 10_000L),
-                fontSizeSp = (prefs[Keys.SUB_FONT_SP] ?: 16f).coerceIn(12f, 26f),
-                bottomMarginDp = (prefs[Keys.SUB_BOTTOM_DP] ?: 24).coerceIn(8, 120),
-                backdropOpacity = (prefs[Keys.SUB_BACKDROP_OPACITY] ?: 0.80f).coerceIn(0f, 1f)
-            ),
+            // The encoded value wins; the individual legacy keys stay readable so installs that
+            // predate the combined record keep their tuned subtitles.
+            subtitleStyle = SubtitleStyleConfig.decode(prefs[Keys.SUBTITLE_STYLE])
+                ?: SubtitleStyleConfig(
+                    delayMs = (prefs[Keys.SUB_DELAY_MS] ?: 0L),
+                    fontSizeSp = (prefs[Keys.SUB_FONT_SP] ?: 16f),
+                    bottomPaddingDp = (prefs[Keys.SUB_BOTTOM_DP] ?: 24),
+                    backgroundAlpha = (prefs[Keys.SUB_BACKDROP_OPACITY] ?: 0.80f)
+                ).clamped(),
             audioEnhancement = AudioEnhancementConfig.decode(prefs[Keys.AUDIO_ENHANCEMENT])
                 ?: AudioEnhancementConfig()
         )
@@ -105,6 +117,26 @@ class PreferencesRepository(private val context: Context) {
 
     val watchProgressFlow: Flow<Map<String, VideoProgressEntry>> = context.flowSyncDataStore.data.map { prefs ->
         parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty())
+    }
+
+    /** Persisted YouTube-discovery rail choice and collapsed state. */
+    val discoveryPreferencesFlow: Flow<DiscoveryPreferences> = context.flowSyncDataStore.data.map { prefs ->
+        DiscoveryPreferences(
+            category = DiscoveryCategory.fromPersistedName(prefs[Keys.DISCOVERY_CATEGORY]),
+            collapsed = prefs[Keys.DISCOVERY_COLLAPSED] ?: false
+        )
+    }
+
+    suspend fun saveDiscoveryCategory(category: DiscoveryCategory) {
+        context.flowSyncDataStore.edit { prefs ->
+            prefs[Keys.DISCOVERY_CATEGORY] = category.name
+        }
+    }
+
+    suspend fun saveDiscoveryCollapsed(collapsed: Boolean) {
+        context.flowSyncDataStore.edit { prefs ->
+            prefs[Keys.DISCOVERY_COLLAPSED] = collapsed
+        }
     }
 
     val themeModeFlow: Flow<AppThemeMode> = context.flowSyncDataStore.data.map { prefs ->
@@ -140,10 +172,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PIC_SATURATION] = config.pictureTuning.saturation.coerceIn(0.0f, 1.60f)
             prefs[Keys.PIC_WARMTH] = config.pictureTuning.warmth.coerceIn(-1.0f, 1.0f)
             prefs[Keys.PIC_SHARPNESS] = config.pictureTuning.sharpness.coerceIn(0.0f, 1.0f)
-            prefs[Keys.SUB_DELAY_MS] = config.subtitleStyle.delayMs.coerceIn(-10_000L, 10_000L)
-            prefs[Keys.SUB_FONT_SP] = config.subtitleStyle.fontSizeSp.coerceIn(12f, 26f)
-            prefs[Keys.SUB_BOTTOM_DP] = config.subtitleStyle.bottomMarginDp.coerceIn(8, 120)
-            prefs[Keys.SUB_BACKDROP_OPACITY] = config.subtitleStyle.backdropOpacity.coerceIn(0f, 1f)
+            val subtitleStyle = config.subtitleStyle.clamped()
+            prefs[Keys.SUBTITLE_STYLE] = subtitleStyle.encode()
+            prefs[Keys.SUB_DELAY_MS] = subtitleStyle.delayMs
+            prefs[Keys.SUB_FONT_SP] = subtitleStyle.fontSizeSp
+            prefs[Keys.SUB_BOTTOM_DP] = subtitleStyle.bottomPaddingDp
+            prefs[Keys.SUB_BACKDROP_OPACITY] = subtitleStyle.backgroundAlpha
             prefs[Keys.AUDIO_ENHANCEMENT] = config.audioEnhancement.sanitized().encode()
         }
     }

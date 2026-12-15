@@ -1,6 +1,9 @@
 package com.example.stream
 
 import androidx.media3.common.MimeTypes
+import com.example.data.DiscoveryCategory
+import com.example.data.DiscoveryPage
+import com.example.data.DiscoveryVideo
 import com.example.data.OnlineSubtitleResult
 import com.example.data.QualityOption
 import com.example.data.ResolvedMedia
@@ -9,6 +12,7 @@ import com.example.data.YouTubeAudioTrackOption
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
@@ -16,6 +20,8 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
@@ -23,6 +29,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Production YouTube extractor backed by TeamNewPipe's NewPipeExtractor (v0.27.1).
@@ -38,11 +45,20 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
 
+    /** Cursor -> NewPipe page handle, so "next page" never has to re-encode the request. */
+    private val pageTokens = ConcurrentHashMap<String, Page>()
+    private val pageTokensSeq = AtomicInteger(0)
+
     companion object {
+        /** Home shows a single rail; six keeps the request small and the list scannable. */
+        const val DISCOVERY_LIMIT = 6
+        private const val MAX_CACHED_CURSORS = 64
+
         const val DEFAULT_WEB_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
         private val CLIENT_PARAM_REGEX = Regex("""(?:[?&]|%26)c=([^&%]+)""", RegexOption.IGNORE_CASE)
+        private val VIDEO_ID_REGEX = Regex("""(?:[?&]v=|/shorts/|youtu\.be/|/embed/)([A-Za-z0-9_-]{11})""")
         private val BODY_CLIENT_NAME_REGEX = Regex(""""clientName"\s*:\s*"([^"]+)"""")
 
         private val KNOWN_CLIENT_USER_AGENTS = mapOf(
@@ -253,6 +269,92 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
                 Localization.DEFAULT,
                 ContentCountry.DEFAULT
             )
+        }
+    }
+
+    /**
+     * Home-screen discovery rails: the newest YouTube search results for one category query.
+     *
+     * Metadata only (no stream URLs are resolved here, so this is one cheap request per category).
+     * Failures are returned in the [Result] so the caller can fall back to a clean offline state.
+     */
+    fun discover(category: DiscoveryCategory, limit: Int = DISCOVERY_LIMIT): Result<List<DiscoveryVideo>> =
+        searchPaged(category.query, cursor = null, limit = limit).map { it.videos }
+
+    /**
+     * Paged YouTube search. A null [cursor] asks for the first page; otherwise pass the
+     * `nextToken` returned by the previous call. Tokens are short-lived handles kept in memory, so a
+     * process restart simply starts again from page 1.
+     */
+    fun searchPaged(
+        query: String,
+        cursor: String? = null,
+        limit: Int = DISCOVERY_LIMIT
+    ): Result<DiscoveryPage> = runCatching {
+        ensureInitialized()
+        val service = ServiceList.YouTube
+        val queryHandler = service.searchQHFactory.fromQuery(query, listOf("videos"), "")
+
+        val items: List<StreamInfoItem>
+        val nextPage: Page?
+        if (cursor == null) {
+            val info = SearchInfo.getInfo(service, queryHandler)
+            items = info.relatedItems.filterIsInstance<StreamInfoItem>()
+            nextPage = info.nextPage
+        } else {
+            val page = pageTokens[cursor] ?: error("Expired search page; start the search again")
+            val more = SearchInfo.getMoreItems(service, queryHandler, page)
+            items = more.items.filterIsInstance<StreamInfoItem>()
+            nextPage = more.nextPage
+        }
+
+        val videos = items
+            .mapNotNull { it.toDiscoveryVideo() }
+            .distinctBy { it.id }
+            .take(limit)
+
+        DiscoveryPage(
+            videos = videos,
+            nextToken = nextPage?.let { page ->
+                "p${pageTokensSeq.incrementAndGet()}".also { token ->
+                    // Tokens are never evicted while small; prune the oldest beyond 64 entries.
+                    if (pageTokens.size > MAX_CACHED_CURSORS) {
+                        pageTokens.keys.firstOrNull()?.let(pageTokens::remove)
+                    }
+                    pageTokens[token] = page
+                }
+            }
+        )
+    }
+
+    private fun StreamInfoItem.toDiscoveryVideo(): DiscoveryVideo? {
+        val url = url ?: return null
+        val videoId = extractVideoId(url) ?: return null
+        val title = name?.takeIf { it.isNotBlank() } ?: return null
+        return DiscoveryVideo(
+            id = videoId,
+            title = title,
+            author = uploaderName.orEmpty(),
+            url = "https://www.youtube.com/watch?v=$videoId",
+            thumbnailUrl = thumbnails.firstOrNull()?.url,
+            durationText = duration.takeIf { it > 0L }?.let(::formatDiscoveryDuration).orEmpty()
+        )
+    }
+
+    /** Pulls an 11-character video id out of any YouTube URL shape NewPipe may hand back. */
+    internal fun extractVideoId(url: String): String? {
+        VIDEO_ID_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { return it }
+        return null
+    }
+
+    private fun formatDiscoveryDuration(totalSeconds: Long): String {
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
         }
     }
 

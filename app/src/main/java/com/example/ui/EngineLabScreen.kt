@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,6 +61,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.ArtifactMasking
@@ -85,6 +89,9 @@ fun EngineLabScreen(
     onUpdateConfig: ((SvpConfig) -> SvpConfig) -> Unit,
     onRunBenchmark: () -> Unit,
     onApplyBenchmarkRecommendation: () -> Unit,
+    isCheckingForUpdates: Boolean = false,
+    availableUpdateVersion: String? = null,
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
@@ -141,7 +148,56 @@ fun EngineLabScreen(
                 )
             }
 
-            // 2b. Appearance Theme Selector (System / Light / Dark)
+            // 2b. App version + update check
+            item {
+                LabSection(
+                    kicker = "BUILD",
+                    title = stringResource(R.string.label_app_update_section)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    R.string.label_current_version,
+                                    BuildConfig.VERSION_NAME
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = availableUpdateVersion?.let {
+                                    "FlowSync $it is available"
+                                } ?: stringResource(R.string.msg_up_to_date),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (isCheckingForUpdates) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        } else {
+                            TextButton(
+                                onClick = onCheckForUpdates,
+                                modifier = Modifier.testTag("check_for_updates_button")
+                            ) {
+                                Text(stringResource(R.string.label_check_for_updates))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2c. Appearance Theme Selector (System / Light / Dark)
             item {
                 LabSection(
                     kicker = "APPEARANCE",
@@ -256,27 +312,52 @@ fun EngineLabScreen(
 
             // 4. Everyday essentials: on/off, motion profile, target cadence
             item {
-                LabSection(
-                    kicker = "EVERYDAY CONTROLS",
-                    title = stringResource(R.string.label_interpolation_switch)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                // Compact header on purpose: a full LabSection title here made the card the
+                // tallest element on the page for two controls.
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "EVERYDAY CONTROLS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                .padding(start = 16.dp, end = 8.dp, top = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (config.targetFpsMode == TargetFpsMode.OFF) {
-                                    stringResource(R.string.label_interpolation_off)
-                                } else {
-                                    stringResource(R.string.label_interpolation_on)
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.label_interpolation_switch),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (config.targetFpsMode == TargetFpsMode.OFF) {
+                                        stringResource(R.string.label_interpolation_off)
+                                    } else {
+                                        stringResource(R.string.label_interpolation_on)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (config.targetFpsMode == TargetFpsMode.OFF) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                            }
                             Switch(
                                 checked = config.targetFpsMode != TargetFpsMode.OFF,
                                 onCheckedChange = { enabled ->
@@ -366,6 +447,7 @@ fun EngineLabScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

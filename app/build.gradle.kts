@@ -11,8 +11,10 @@ android {
     applicationId = "com.aistudio.flowsync.xvmkqr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    // Release CI passes -PversionName=<tag without v> -PversionCode=<major*10000+minor*100+patch>.
+    // Local builds keep these defaults, so `assembleDebug` never needs extra flags.
+    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10500
+    versionName = (project.findProperty("versionName") as String?) ?: "1.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -58,6 +60,8 @@ android {
   }
   buildFeatures {
     compose = true
+    // BuildConfig.VERSION_NAME feeds the in-app update checker and the Engine Lab version row.
+    buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {

@@ -26,15 +26,17 @@ Grab the latest APK from **[Releases](https://github.com/askairt/flowsync/releas
 
 ## Highlights
 
-**Optical Flow Engine (`BM16 FP16` / `BM16 8B`)**
-- **Single-Level Dense GPU Block Matching (`SvpGlRenderer` + `OpticalFlowShaders`)**: captures hardware-decoded ExoPlayer frames zero-copy via `SurfaceTexture` (OES) into a two-frame ring buffer, then runs `160×90` dense 4×4-tap SAD with zero-motion bias, LDSP/SDSP diamond search, two-stage parabolic sub-pixel refinement, and 3×3 component-wise median filtering.
-- **Per-Axis Flow Range & `RGBA16F` Precision**: `vec2` flow normalization (`0.100` horizontal / `0.1778` vertical) with per-axis clip gating, NaN/Inf sanitization, and a 1×1 GPU scene-cut probe (`CUT_MEAN_FS`) for clean whole-frame fallbacks on hard cuts.
+**Optical Flow Engine (`BM2L FP16` / `BM2L 8B`)**
+- **2-Level Coarse-to-Fine GPU Block Matching (`SvpGlRenderer` + `OpticalFlowShaders`)**: captures hardware-decoded ExoPlayer frames zero-copy via `SurfaceTexture` (OES) into a two-frame ring buffer, runs `80×45` coarse diamond search + `3×3` median, then `160×90` `BLOCK_MATCH_REFINE_FS` (4-iteration refinement with wrong-basin escape) + `3×3` median/divergence and a 1×1 GPU scene-cut probe (`CUT_MEAN_FS`).
+- **Per-Axis `RGBA16F` Flow & Occlusion Gate**: `vec2` flow normalization (`0.100` horizontal / `0.1778` vertical), warped color-disagreement occlusion gate (`occlusionBoundary`), and fast-motion nearest-frame fallback so rapid limb crossings and whip-pans stay sharp without block-tearing.
+- **Pause & Thermal Power Saving**: `Choreographer` pacer parks completely while paused (0% GPU idle) and steps down flow under API 29+ `PowerManager` thermal throttling (`ThermalThrottleTier`: `NONE` → `MODERATE` `BM1L` → `SEVERE` native passthrough).
 - **Multi-Core CPU Fallback (`CpuMotionEstimator`)**: parallel Diamond-Search block matching (`Fine 8px`, `Balanced 12px`, `Coarse 16px`) with early-exit SAD, hoisted column clamps, and in-place median sorting. Automatically activates if any GPU flow shader fails to link.
-- **Exact Refresh-Rate Pacing**: `GLSurfaceView` runs in `RENDERMODE_WHEN_DIRTY` driven by a VSync-aligned `Choreographer` pacer + `Surface.setFrameRate` / `preferredDisplayModeId` so 60 FPS targets don't spin at 120 Hz.
-- **SVP Tuning Profiles & Benchmark**: `Uniform (1m)`, `Adaptive (2m)`, `Anime / Cel`, and `Cinema Judder Fix`, plus Split-Screen A/B Compare, Motion Vector Overlay, and an on-device `FlowSyncBenchmark` preset recommender.
+- **Exact Refresh-Rate Pacing & Stable Telemetry**: `GLSurfaceView` runs in `RENDERMODE_WHEN_DIRTY` driven by VSync-aligned `Choreographer` + `Surface.setFrameRate` / `preferredDisplayModeId`, with stabilized 500 ms FPS windowing and cadence hysteresis (`TelemetryStats.kt`).
 
 **Player, Gestures & Audio**
-- **Landscape Fullscreen Settings Sidebar**: translucent 320 dp right-hand slide-in sidebar (Motion · Audio · Captions · Online · Queue) so small-screen phones keep ~64% of the live interpolated video visible while tweaking settings.
+- **Direct Essential HUD & Landscape Sidebar**: direct access to Subtitles, Audio, Quality, SVP Settings, and Fullscreen on the bottom bar + PiP/Miniplayer in the top-right; in landscape fullscreen, settings open in a translucent 320 dp right-hand slide-in sidebar so small-screen phones keep ~64% of live video visible.
+- **Action-First Home, YouTube Discovery & Search**: slim header with hardware readout, unified URL/Local/Queue launcher, compact Recent Playback list with resume timestamps, collapsible NewPipe YouTube Discovery (5 categories + paginated YouTube search), Now Playing mini-bar, and an In-App Update Checker (`AppUpdateChecker`).
+- **Subtitle Styling & Sync**: embedded DASH/HLS tracks, external `.srt`/`.vtt`/`.ass`/`.ssa`/`.ttml` loader, online subtitle search (`OnlineSubtitleService`), live timing offset (`SubtitleTimeShifter`), and live subtitle appearance controls (size, color, background opacity, outline, vertical lift).
 - **Screen Lock Mode**: disables accidental touch/swipe/double-tap/pinch gestures in fullscreen with an auto-hiding tap-to-reveal Unlock pill.
 - **Loop Mode**: cycle `Off` → `Loop One` (`REPEAT_MODE_ONE`) or set custom **A–B Loop** points with live timestamp badge and automatic wrap-around.
 - **Equalizer & Audio Enhancement**: built-in `Equalizer`, `BassBoost`, and `LoudnessEnhancer` (`AudioEnhancementController`) with 6 presets (`Flat`, `Cinema`, `Vocal Boost`, `Bass Boost`, `Night Mode`, `Custom`), 5-band sliders, and persistent settings.

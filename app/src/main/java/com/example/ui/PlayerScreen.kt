@@ -641,17 +641,33 @@ fun PlayerScreen(
                     val effectiveBottomPad = if (isPip) {
                         8.dp
                     } else if (effectiveControlsVisible) {
-                        maxOf(86, subStyle.bottomMarginDp + 58).dp
+                        maxOf(86, subStyle.bottomPaddingDp + 58).dp
                     } else {
-                        subStyle.bottomMarginDp.dp
+                        subStyle.bottomPaddingDp.dp
                     }
                     val effectiveFontSp = if (isPip) {
                         (subStyle.fontSizeSp * 0.72f).coerceIn(10f, 14f).sp
                     } else {
                         subStyle.fontSizeSp.sp
                     }
+                    // User-chosen glyph colour, backing plate opacity and outline all come from
+                    // SubtitleStyleConfig, so the captions sheet edits exactly what is drawn here.
+                    val subtitleInk = Color(subStyle.textColorArgb)
+                    val subtitleShadow = when {
+                        subStyle.edgeOutline -> Shadow(
+                            color = Color.Black,
+                            offset = Offset(1.6f, 1.6f),
+                            blurRadius = 0.6f
+                        )
+                        subStyle.backgroundAlpha < 0.25f -> Shadow(
+                            color = Color.Black,
+                            offset = Offset(1.5f, 1.5f),
+                            blurRadius = 4f
+                        )
+                        else -> null
+                    }
                     Surface(
-                        color = Color.Black.copy(alpha = subStyle.backdropOpacity.coerceIn(0f, 0.95f)),
+                        color = Color.Black.copy(alpha = subStyle.backgroundAlpha.coerceIn(0f, 0.95f)),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -667,15 +683,9 @@ fun PlayerScreen(
                                 fontSize = effectiveFontSp,
                                 lineHeight = (effectiveFontSp.value * 1.32f).sp,
                                 fontWeight = FontWeight.SemiBold,
-                                shadow = if (subStyle.backdropOpacity < 0.25f) {
-                                    Shadow(
-                                        color = Color.Black,
-                                        offset = Offset(1.5f, 1.5f),
-                                        blurRadius = 4f
-                                    )
-                                } else null
+                                shadow = subtitleShadow
                             ),
-                            color = CinemaOverlayInk,
+                            color = subtitleInk,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                         )
@@ -1446,331 +1456,32 @@ internal fun PlayerControlsOverlay(
                 )
             }
 
-            IconButton(
-                onClick = { showActionStrip = !showActionStrip },
-                modifier = Modifier.testTag("player_more_menu_button")
-            ) {
-                Icon(
-                    imageVector = if (showActionStrip) Icons.Filled.Close else Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.cd_more_actions),
-                    tint = if (showActionStrip) CinemaCyanAccent else CinemaOverlayInk
-                )
-            }
-        }
-
-        // Secondary actions (quality, audio, subtitles, queue, PiP) revealed on demand so the
-        // default top bar stays calm. Tapping the chevron again folds them away.
-        AnimatedVisibility(
-            visible = showActionStrip,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 46.dp, end = 8.dp)
-        ) {
-            Surface(
-                color = CinemaOverlayGlass,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-            // Quality Picker
-            if (media.availableQualities.size > 1) {
-                Box {
-                    Surface(
-                        onClick = { showQualityMenu = true },
-                        color = CinemaOverlayPill,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                        modifier = Modifier.testTag("quality_selector_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.HighQuality,
-                                contentDescription = null,
-                                tint = CinemaOverlayInk,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = media.qualityLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CinemaOverlayInk
-                            )
-                        }
-                    }
-                    DropdownMenu(
-                        expanded = showQualityMenu,
-                        onDismissRequest = { showQualityMenu = false }
-                    ) {
-                        media.availableQualities.forEach { option ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text("${option.label}${if (option.fps > 0) " (${option.fps}fps)" else ""}")
-                                },
-                                onClick = {
-                                    showQualityMenu = false
-                                    onSelectQuality(option)
-                                }
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-            }
-
-            // Audio Track Selector (always visible; shows Original badge & switches YouTube/embedded audio tracks)
-            Box {
-                val hasMultiAudio = uiState.audioTracks.size > 1
+            // Up-Next Queue button (when a queue is active)
+            if (uiState.upNextQueue.isNotEmpty()) {
                 IconButton(
-                    onClick = { showAudioMenu = true },
-                    modifier = Modifier.testTag("audio_track_button")
+                    onClick = onOpenQueue,
+                    modifier = Modifier.size(38.dp).testTag("player_queue_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Audiotrack,
-                        contentDescription = stringResource(R.string.cd_audio_tracks),
-                        tint = if (hasMultiAudio) CinemaCyanAccent else CinemaOverlayInk
-                    )
-                }
-                DropdownMenu(
-                    expanded = showAudioMenu,
-                    onDismissRequest = { showAudioMenu = false }
-                ) {
-                    if (uiState.audioTracks.isEmpty()) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Default Audio (Original)",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            enabled = false,
-                            onClick = {}
-                        )
-                    } else {
-                        uiState.audioTracks.forEach { track ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = track.label,
-                                                fontWeight = if (track.isSelected) FontWeight.Bold else FontWeight.Normal
-                                            )
-                                            if (track.isOriginal) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "ORIGINAL",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        if (!track.detail.isNullOrBlank()) {
-                                            Text(
-                                                text = track.detail,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                },
-                                trailingIcon = if (track.isSelected) {
-                                    {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    showAudioMenu = false
-                                    onSelectAudioTrack(track)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Subtitle Selector (Embedded + YouTube CC + Online OpenSubtitles v3 + Local File)
-            Box {
-                IconButton(
-                    onClick = { showSubtitleMenu = true },
-                    modifier = Modifier.testTag("subtitles_button")
-                ) {
-                    Icon(
-                        imageVector = if (subtitlesActive) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
-                        contentDescription = stringResource(R.string.cd_subtitles),
-                        tint = if (subtitlesActive) CinemaCyanAccent else CinemaOverlayInk
-                    )
-                }
-                DropdownMenu(
-                    expanded = showSubtitleMenu,
-                    onDismissRequest = { showSubtitleMenu = false }
-                ) {
-                    val isOff = uiState.areSubtitlesDisabled || uiState.subtitleTracks.none { it.isSelected }
-                    DropdownMenuItem(
-                        text = { Text("Subtitles Off") },
-                        trailingIcon = if (isOff) {
-                            {
-                                Icon(
-                                    Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        } else null,
-                        onClick = {
-                            showSubtitleMenu = false
-                            onDisableSubtitles()
-                        }
-                    )
-                    uiState.subtitleTracks.forEach { track ->
-                        val selected = !uiState.areSubtitlesDisabled && track.isSelected
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        text = track.label,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                    if (!track.detail.isNullOrBlank()) {
-                                        Text(
-                                            text = track.detail,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            },
-                            trailingIcon = if (selected) {
-                                {
-                                    Icon(
-                                        Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else null,
-                            onClick = {
-                                showSubtitleMenu = false
-                                onSelectSubtitleTrack(track)
-                            }
-                        )
-                    }
-                    if (media.availableSubtitles.isNotEmpty()) {
-                        HorizontalDivider()
-                        media.availableSubtitles.take(8).forEach { ytSub ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(text = ytSub.label)
-                                        Text(
-                                            text = ytSub.provider,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.tertiary
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    showSubtitleMenu = false
-                                    onLoadOnlineSubtitle(ytSub)
-                                }
-                            )
-                        }
-                    }
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.btn_search_online_subtitles)) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.CloudDownload,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        onClick = {
-                            showSubtitleMenu = false
-                            onOpenOnlineSubtitles()
-                        },
-                        modifier = Modifier.testTag("menu_search_online_subtitles")
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.btn_load_subtitle_file)) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        },
-                        onClick = {
-                            showSubtitleMenu = false
-                            onPickSubtitleFile()
-                        },
-                        modifier = Modifier.testTag("menu_load_subtitle_file")
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = {
-                            val d = uiState.svpConfig.subtitleStyle.delayMs
-                            val suffix = if (d != 0L) " (${if (d > 0) "+" else ""}${d}ms)" else ""
-                            Text("${stringResource(R.string.menu_subtitle_sync_style)}$suffix")
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Filled.Timer,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        onClick = {
-                            showSubtitleMenu = false
-                            onOpenSubtitleSyncStyle()
-                        },
-                        modifier = Modifier.testTag("menu_subtitle_sync_style")
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = stringResource(R.string.cd_open_queue),
+                        tint = CinemaCyanAccent,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            // Up-Next Queue button
-            IconButton(
-                onClick = onOpenQueue,
-                modifier = Modifier.testTag("player_queue_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = stringResource(R.string.cd_open_queue),
-                    tint = if (uiState.upNextQueue.isNotEmpty()) CinemaCyanAccent else CinemaOverlayInk
-                )
-            }
-
-            // Picture-in-Picture button
+            // Picture-in-Picture / Miniplayer button (direct access in top-right)
             IconButton(
                 onClick = onEnterPip,
-                modifier = Modifier.testTag("player_pip_button")
+                modifier = Modifier.size(38.dp).testTag("player_pip_button")
             ) {
                 Icon(
                     imageVector = Icons.Filled.PictureInPictureAlt,
                     contentDescription = stringResource(R.string.cd_enter_pip),
-                    tint = CinemaOverlayInk
+                    tint = CinemaOverlayInk,
+                    modifier = Modifier.size(20.dp)
                 )
-            }
-
-                }
             }
         }
 
@@ -1915,9 +1626,283 @@ internal fun PlayerControlsOverlay(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    // Loop mode: Off → Repeat One → A–B Loop
+                    // Direct Subtitles button
+                    Box {
+                        IconButton(
+                            onClick = { showSubtitleMenu = true },
+                            modifier = Modifier.size(36.dp).testTag("subtitles_button")
+                        ) {
+                            Icon(
+                                imageVector = if (subtitlesActive) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
+                                contentDescription = stringResource(R.string.cd_subtitles),
+                                tint = if (subtitlesActive) CinemaCyanAccent else CinemaOverlayInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showSubtitleMenu,
+                            onDismissRequest = { showSubtitleMenu = false }
+                        ) {
+                            val isOff = uiState.areSubtitlesDisabled || uiState.subtitleTracks.none { it.isSelected }
+                            DropdownMenuItem(
+                                text = { Text("Subtitles Off") },
+                                trailingIcon = if (isOff) {
+                                    {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showSubtitleMenu = false
+                                    onDisableSubtitles()
+                                }
+                            )
+                            uiState.subtitleTracks.forEach { track ->
+                                val selected = !uiState.areSubtitlesDisabled && track.isSelected
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = track.label,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            if (!track.detail.isNullOrBlank()) {
+                                                Text(
+                                                    text = track.detail,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    },
+                                    trailingIcon = if (selected) {
+                                        {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        showSubtitleMenu = false
+                                        onSelectSubtitleTrack(track)
+                                    }
+                                )
+                            }
+                            if (media.availableSubtitles.isNotEmpty()) {
+                                HorizontalDivider()
+                                media.availableSubtitles.take(8).forEach { ytSub ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(text = ytSub.label)
+                                                Text(
+                                                    text = ytSub.provider,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.tertiary
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showSubtitleMenu = false
+                                            onLoadOnlineSubtitle(ytSub)
+                                        }
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.btn_search_online_subtitles)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.CloudDownload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showSubtitleMenu = false
+                                    onOpenOnlineSubtitles()
+                                },
+                                modifier = Modifier.testTag("menu_search_online_subtitles")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.btn_load_subtitle_file)) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.FolderOpen,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    showSubtitleMenu = false
+                                    onPickSubtitleFile()
+                                },
+                                modifier = Modifier.testTag("menu_load_subtitle_file")
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    val d = uiState.svpConfig.subtitleStyle.delayMs
+                                    val suffix = if (d != 0L) " (${if (d > 0) "+" else ""}${d}ms)" else ""
+                                    Text("${stringResource(R.string.menu_subtitle_sync_style)}$suffix")
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Filled.Timer,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showSubtitleMenu = false
+                                    onOpenSubtitleSyncStyle()
+                                },
+                                modifier = Modifier.testTag("menu_subtitle_sync_style")
+                            )
+                        }
+                    }
+
+                    // Direct Audio Track button
+                    Box {
+                        val hasMultiAudio = uiState.audioTracks.size > 1
+                        IconButton(
+                            onClick = { showAudioMenu = true },
+                            modifier = Modifier.size(36.dp).testTag("audio_track_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Audiotrack,
+                                contentDescription = stringResource(R.string.cd_audio_tracks),
+                                tint = if (hasMultiAudio) CinemaCyanAccent else CinemaOverlayInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAudioMenu,
+                            onDismissRequest = { showAudioMenu = false }
+                        ) {
+                            if (uiState.audioTracks.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Default Audio (Original)",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    enabled = false,
+                                    onClick = {}
+                                )
+                            } else {
+                                uiState.audioTracks.forEach { track ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = track.label,
+                                                        fontWeight = if (track.isSelected) FontWeight.Bold else FontWeight.Normal
+                                                    )
+                                                    if (track.isOriginal) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                                            shape = RoundedCornerShape(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "ORIGINAL",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (!track.detail.isNullOrBlank()) {
+                                                    Text(
+                                                        text = track.detail,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        trailingIcon = if (track.isSelected) {
+                                            {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        } else null,
+                                        onClick = {
+                                            showAudioMenu = false
+                                            onSelectAudioTrack(track)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Direct Quality Picker (when multiple qualities exist)
+                    if (media.availableQualities.size > 1) {
+                        Box {
+                            Surface(
+                                onClick = { showQualityMenu = true },
+                                color = CinemaOverlayPill,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                                modifier = Modifier.testTag("quality_selector_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.HighQuality,
+                                        contentDescription = null,
+                                        tint = CinemaOverlayInk,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = media.qualityLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CinemaOverlayInk
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showQualityMenu,
+                                onDismissRequest = { showQualityMenu = false }
+                            ) {
+                                media.availableQualities.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("${option.label}${if (option.fps > 0) " (${option.fps}fps)" else ""}")
+                                        },
+                                        onClick = {
+                                            showQualityMenu = false
+                                            onSelectQuality(option)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Loop mode: shown directly when bar has room (landscape / wide)
+                    if (wideLayout) {
                     Box {
                         val loopActive = uiState.loopMode != LoopMode.OFF
                         Surface(
@@ -2029,6 +2014,7 @@ internal fun PlayerControlsOverlay(
                                 )
                             }
                         }
+                    }
                     }
 
                     // Aspect + speed are secondary readouts: only shown when the bar has room.

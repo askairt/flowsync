@@ -2,6 +2,10 @@ package com.example
 
 import androidx.media3.common.MimeTypes
 import com.example.data.AbLoopBounds
+import com.example.data.AppUpdateChecker
+import com.example.data.DiscoveryCategory
+import com.example.data.DiscoveryPage
+import com.example.data.DiscoveryPager
 import com.example.data.AudioEnhancementConfig
 import com.example.data.AudioPreset
 import com.example.data.BenchmarkGridResult
@@ -11,6 +15,7 @@ import com.example.data.LoopMode
 import com.example.data.MotionVectorGrid
 import com.example.data.PictureTuningConfig
 import com.example.data.StreamSourceType
+import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.SvpProfile
 import com.example.data.TargetFpsMode
@@ -1075,5 +1080,80 @@ class FlowSyncCoreUnitTest {
         assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = true, isFullscreen = false))
         assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = false, isFullscreen = true))
         assertFalse(FlowSyncViewModel.controlsLockedAfterFullscreenChange(locked = false, isFullscreen = false))
+    }
+    @Test
+    fun comparesSemanticVersions() {
+        assertTrue(AppUpdateChecker.isNewerVersion("1.4.0", "1.5.0"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.4.0", "v1.4.1"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.4.9", "1.5"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.9.9", "2.0.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", "1.5.0"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", "1.4.9"))
+        // Build metadata and pre-release suffixes never make a build look newer.
+        assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", "1.5.0-rc1"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.5.0", "1.5.1+build.9"))
+        // Junk input is treated as "no update" rather than crashing the banner.
+        assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", "nightly"))
+        assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", ""))
+    }
+
+    @Test
+    fun clampsAndRoundTripsSubtitleStyle() {
+        val wild = SubtitleStyleConfig(
+            delayMs = 99_000L,
+            fontSizeSp = 90f,
+            textColorArgb = 0x1_FFFFFFFFL,
+            backgroundAlpha = 3f,
+            edgeOutline = true,
+            bottomPaddingDp = 400
+        ).clamped()
+
+        assertEquals(SubtitleStyleConfig.MAX_DELAY_MS, wild.delayMs)
+        assertEquals(SubtitleStyleConfig.MAX_FONT_SP, wild.fontSizeSp, 1e-4f)
+        assertEquals(0.95f, wild.backgroundAlpha, 1e-4f)
+        assertEquals(SubtitleStyleConfig.MAX_BOTTOM_DP, wild.bottomPaddingDp)
+        assertTrue(wild.edgeOutline)
+        // Only the low 32 bits are meaningful once it reaches Compose's Color().
+        assertEquals(0xFFFFFFFFL, wild.textColorArgb)
+
+        val restored = SubtitleStyleConfig.decode(wild.encode())
+        assertEquals(wild, restored)
+        assertNull(SubtitleStyleConfig.decode(null))
+        assertNull(SubtitleStyleConfig.decode("garbage"))
+        assertNull(SubtitleStyleConfig.decode("1|2|3"))
+    }
+
+    @Test
+    fun keepsDiscoveryDefaults() {
+        assertEquals(DiscoveryCategory.K_POP_MV, DiscoveryCategory.DEFAULT)
+        assertEquals(DiscoveryCategory.DEFAULT, DiscoveryCategory.fromPersistedName(null))
+        assertEquals(DiscoveryCategory.DEFAULT, DiscoveryCategory.fromPersistedName("NOT_A_CATEGORY"))
+        assertEquals(DiscoveryCategory.NATURE, DiscoveryCategory.fromPersistedName("NATURE"))
+        assertEquals(5, DiscoveryCategory.entries.size)
+        assertEquals(
+            listOf("K-Pop MV", "Anime", "Action / Trailers", "Gaming", "Nature"),
+            DiscoveryCategory.entries.map { it.label }
+        )
+    }
+    @Test
+    fun paginatesDiscoveryResults() {
+        val first = DiscoveryPage(videos = emptyList(), nextToken = "p1")
+        val last = DiscoveryPage(videos = emptyList(), nextToken = null)
+
+        assertFalse(DiscoveryPager.canGoPrevious(0))
+        assertTrue(DiscoveryPager.canGoPrevious(1))
+        assertTrue(DiscoveryPager.canGoNext(first))
+        assertFalse(DiscoveryPager.canGoNext(last))
+        assertFalse(DiscoveryPager.canGoNext(null))
+        assertEquals("Page 1", DiscoveryPager.pageLabel(0))
+        assertEquals("Page 7", DiscoveryPager.pageLabel(6))
+
+        // The cache keeps the newest pages only, so a long session cannot grow unbounded.
+        var pages = emptyList<DiscoveryPage>()
+        repeat(DiscoveryPager.MAX_CACHED_PAGES + 3) { index ->
+            pages = DiscoveryPager.append(pages, DiscoveryPage(nextToken = "t$index"))
+        }
+        assertEquals(DiscoveryPager.MAX_CACHED_PAGES, pages.size)
+        assertEquals("t${DiscoveryPager.MAX_CACHED_PAGES + 2}", pages.last().nextToken)
     }
 }

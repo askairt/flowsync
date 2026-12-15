@@ -129,4 +129,46 @@
     <string name="label_live_settings">LIVE SETTINGS</string>
     <string name="label_settings_preview_hint">Tune while you watch</string>
     <string name="cd_close_settings_sidebar">Close settings sidebar</string>
+
+    <!-- Subtitle style -->
+    <string name="label_subtitle_color">Text color</string>
+    <string name="label_subtitle_outline">Edge outline</string>
+    <string name="subtitle_subtitle_outline">Hard outline for bright scenes</string>
+    <string name="label_subtitle_lift">Vertical lift</string>
+
+    <!-- Home discovery & updates -->
+    <string name="banner_clipboard_play">Play copied link</string>
+    <string name="banner_clipboard_hint">%1$s…</string>
+    <string name="label_discovery">Discover</string>
+    <string name="action_hide_discovery">Hide</string>
+    <string name="action_show_discovery">Show</string>
+    <string name="cd_toggle_discovery">Collapse or expand discovery</string>
+    <string name="discovery_offline">Discovery is offline right now</string>
+    <string name="discovery_retry">Retry</string>
+    <string name="empty_recent_streams">No Recent Streams</string>
+    <string name="empty_recent_streams_hint">Anything you play shows up here, with its resume point.</string>
+    <string name="label_now_playing">Now playing</string>
+    <string name="label_update_available">Update</string>
+    <string name="label_check_for_updates">Check for updates</string>
+    <string name="label_app_update_section">About this build</string>
+    <string name="label_now_playing_buffering">Buffering…</string>
+    <string name="label_current_version">Version %1$s</string>
+    <string name="action_download_apk">Download APK</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="title_app_update">App update</string>
+    <string name="msg_up_to_date">FlowSync is up to date</string>
+    <string name="msg_update_notes_empty">No release notes were provided for this build.</string>
+    <string name="label_hardware_pill">120Hz · BM2L</string>
+    <string name="placeholder_stream_url">Paste a video URL or link</string>
+    <string name="cd_paste_url">Paste from clipboard</string>
+    <string name="label_showcase_streams">Showcase</string>
+    <string name="cd_discovery_search">Search YouTube</string>
+    <string name="placeholder_discovery_search">Search YouTube…</string>
+    <string name="action_clear_search">Clear</string>
+    <string name="action_dismiss_search">Close search</string>
+    <string name="cd_discovery_prev_page">Previous page</string>
+    <string name="cd_discovery_next_page">Next page</string>
+    <string name="action_queue_files">Queue files</string>
+    <string name="cd_remove_recent">Remove from recents</string>
+    <string name="cd_theme_toggle">Toggle light or dark theme</string>
 </resources>

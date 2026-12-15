@@ -51,10 +51,10 @@ This document gives AI coding agents everything needed to safely understand, mod
 - Target Hz selection uses `TargetFpsMode.selectBestDisplayHz` (within `±2.5 Hz`) paired across both `Surface.setFrameRate` (in `SvpPlayerSurface`) and `window.attributes.preferredDisplayModeId` (in `MainActivity`).
 
 ### D. OpenGL ES / Emulator EGL Stability & Flow Pipeline
-- `SvpGlRenderer.kt` + `OpticalFlowShaders.kt` run a single-level dense GPU block matcher (`160×90`) pinned to 8-bit `RGBA` flow textures (matching `CpuMotionEstimator` precision), with a 3×3 median + divergence pass feeding the MCFI present shader.
+- `SvpGlRenderer.kt` + `OpticalFlowShaders.kt` run a 2-level coarse-to-fine GPU block matcher (`80×45` coarse → `160×90` `BLOCK_MATCH_REFINE_FS` with wrong-basin escape and `CUT_MEAN_FS` cut probe) in `RGBA16F` half-float precision (with verified `RGBA8` fallback via `createVerifiedFlowFbo`), per-axis `vec2` `uMaxFlowUv`, and a warped RGB occlusion-boundary gate. **Never** reintroduce bidirectional fusion.
 - If any GPU flow shader fails to link, `SvpGlRenderer` automatically falls back to `CpuMotionEstimator`.
-- Avoid querying exotic EGL attributes or creating FBO float attachments without checking extensions on virtualized GPUs (prevents `eglQueryContext EGL_BAD_ATTRIBUTE` spam and black frames).
-- `FlowSyncBenchmark.kt` benchmarks `CpuMotionEstimator` directly (representative of the shared block-matching model) rather than a separate offscreen EGL path.
+- `SvpPlayerSurface.kt` parks `Choreographer` ticks while paused and wakes on play/seek/config/zoom/thermal/resize; `ThermalThrottleTier.kt` maps API 29+ `PowerManager` thermal status to `NONE` / `MODERATE` (`BM1L`) / `SEVERE` (native passthrough).
+- `FlowSyncBenchmark.kt` benchmarks `CpuMotionEstimator` directly rather than a separate offscreen EGL path.
 
 ### E. Anti-403 YouTube & Sample Stream Pipeline
 - Every YouTube `googlevideo.com` URL includes a `c=` client param (`ANDROID_VR`, `IOS`, `ANDROID`, `WEB`, etc.). `NewPipeYouTubeExtractor.buildHeadersForStreamUrl` matches the exact `User-Agent` per stream URL, and `FlowSyncViewModel.startExoPlayerWithMedia` builds **separate** `OkHttpDataSource` factories when video and audio URLs originate from different `c=` clients. Preserve this per-track header split.

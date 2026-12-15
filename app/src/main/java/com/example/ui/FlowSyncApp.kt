@@ -2,23 +2,35 @@ package com.example.ui
 
 import android.view.Surface
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -28,19 +40,25 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AudioEnhancementConfig
+import com.example.data.DiscoveryCategory
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.LoopMode
@@ -56,6 +74,7 @@ import com.example.data.SvpConfig
 import com.example.data.VideoScaleMode
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.FlowSyncUiState
+import coil.compose.AsyncImage
 
 private data class NavDestination(
     val tab: AppTab,
@@ -131,7 +150,18 @@ fun FlowSyncApp(
     onDismissYouTubeVerify: () -> Unit,
     onRetryAfterYouTubeVerify: () -> Unit,
     onVerifyCapturedMedia: suspend (ResolvedMedia) -> ResolvedMedia?,
-    onPlayCapturedYouTubeMedia: (ResolvedMedia) -> Unit
+    onPlayCapturedYouTubeMedia: (ResolvedMedia) -> Unit,
+    onSetDiscoveryCategory: (DiscoveryCategory) -> Unit = {},
+    onToggleDiscovery: () -> Unit = {},
+    onRefreshDiscovery: () -> Unit = {},
+    onOpenDiscoverySearch: () -> Unit = {},
+    onCloseDiscoverySearch: () -> Unit = {},
+    onDiscoveryQueryChange: (String) -> Unit = {},
+    onRunDiscoverySearch: () -> Unit = {},
+    onNextDiscoveryPage: () -> Unit = {},
+    onPreviousDiscoveryPage: () -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {}
 ) {
     // Handle back press on secondary tabs to return cleanly to Home
     BackHandler(enabled = !uiState.isFullscreen && !uiState.isInPictureInPicture && uiState.activeTab != AppTab.HOME) {
@@ -247,6 +277,7 @@ fun FlowSyncApp(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
+                        // Child 0 stays exactly ActiveTabContent so the player keeps its tree slot.
                         ActiveTabContent(
                             uiState = uiState,
                             displayRefreshRates = displayRefreshRates,
@@ -305,8 +336,35 @@ fun FlowSyncApp(
                             onOpenYouTubeVerify = {
                                 if (uiState.isFullscreen) onToggleFullscreen(false)
                                 onOpenYouTubeVerify()
-                            }
+                            },
+                            onSetDiscoveryCategory = onSetDiscoveryCategory,
+                            onToggleDiscovery = onToggleDiscovery,
+                            onRefreshDiscovery = onRefreshDiscovery,
+                            onOpenDiscoverySearch = onOpenDiscoverySearch,
+                            onCloseDiscoverySearch = onCloseDiscoverySearch,
+                            onDiscoveryQueryChange = onDiscoveryQueryChange,
+                            onRunDiscoverySearch = onRunDiscoverySearch,
+                            onNextDiscoveryPage = onNextDiscoveryPage,
+                            onPreviousDiscoveryPage = onPreviousDiscoveryPage,
+                            onOpenUpdate = onOpenUpdate,
+                            onCheckForUpdates = onCheckForUpdates
                         )
+
+                        val showMiniBar = showChrome &&
+                            uiState.activeTab != AppTab.PLAYER &&
+                            uiState.currentMedia != null
+                        if (showMiniBar) {
+                            NowPlayingMiniBar(
+                                media = uiState.currentMedia,
+                                isPlaying = uiState.isPlaying,
+                                isBuffering = uiState.isBuffering,
+                                onTogglePlayPause = onTogglePlayPause,
+                                onOpenPlayer = { onSelectTab(AppTab.PLAYER) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -381,7 +439,18 @@ private fun ActiveTabContent(
     onMarkAbLoopStart: () -> Unit,
     onMarkAbLoopEnd: () -> Unit,
     onClearAbLoop: () -> Unit,
-    onOpenYouTubeVerify: () -> Unit
+    onOpenYouTubeVerify: () -> Unit,
+    onSetDiscoveryCategory: (DiscoveryCategory) -> Unit = {},
+    onToggleDiscovery: () -> Unit = {},
+    onRefreshDiscovery: () -> Unit = {},
+    onOpenDiscoverySearch: () -> Unit = {},
+    onCloseDiscoverySearch: () -> Unit = {},
+    onDiscoveryQueryChange: (String) -> Unit = {},
+    onRunDiscoverySearch: () -> Unit = {},
+    onNextDiscoveryPage: () -> Unit = {},
+    onPreviousDiscoveryPage: () -> Unit = {},
+    onOpenUpdate: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {}
 ) {
     when (uiState.activeTab) {
         AppTab.HOME -> HomeScreen(
@@ -391,8 +460,16 @@ private fun ActiveTabContent(
             onPickLocalVideo = onPickLocalVideo,
             onPickLocalPlaylist = onPickLocalPlaylist,
             onDeleteRecent = onDeleteRecent,
-            onPlayShowcaseQueue = onPlayShowcaseQueue,
-            onEnqueueItem = onEnqueueItem,
+            onSetDiscoveryCategory = onSetDiscoveryCategory,
+            onToggleDiscovery = onToggleDiscovery,
+            onRefreshDiscovery = onRefreshDiscovery,
+            onOpenDiscoverySearch = onOpenDiscoverySearch,
+            onCloseDiscoverySearch = onCloseDiscoverySearch,
+            onDiscoveryQueryChange = onDiscoveryQueryChange,
+            onRunDiscoverySearch = onRunDiscoverySearch,
+            onNextDiscoveryPage = onNextDiscoveryPage,
+            onPreviousDiscoveryPage = onPreviousDiscoveryPage,
+            onOpenUpdate = onOpenUpdate,
             onOpenEngineLab = { onSelectTab(AppTab.ENGINE) },
             onCycleThemeMode = { onSetThemeMode(uiState.themeMode.next()) }
         )
@@ -462,7 +539,103 @@ private fun ActiveTabContent(
             onSetThemeMode = onSetThemeMode,
             onUpdateConfig = onUpdateSvpConfig,
             onRunBenchmark = onRunHardwareBenchmark,
-            onApplyBenchmarkRecommendation = onApplyBenchmarkRecommendation
+            onApplyBenchmarkRecommendation = onApplyBenchmarkRecommendation,
+            isCheckingForUpdates = uiState.isCheckingForUpdates,
+            availableUpdateVersion = uiState.availableUpdate?.latestVersion,
+            onCheckForUpdates = { onCheckForUpdates() }
         )
+    }
+}
+
+/**
+ * Slim "now playing" strip shown over Home / Studio Lab while something is loaded, so playback can
+ * be paused or reopened without switching tabs first. Hidden on the Player tab and in fullscreen.
+ */
+@Composable
+private fun NowPlayingMiniBar(
+    media: ResolvedMedia,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onOpenPlayer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenPlayer)
+            .testTag("now_playing_mini_bar")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(27.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+            ) {
+                if (!media.thumbnailUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = media.thumbnailUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.PlayCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = media.title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isBuffering) {
+                        stringResource(R.string.label_now_playing_buffering)
+                    } else {
+                        stringResource(R.string.label_now_playing)
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier.testTag("mini_bar_play_pause")
+            ) {
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = stringResource(R.string.cd_play_pause),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
     }
 }

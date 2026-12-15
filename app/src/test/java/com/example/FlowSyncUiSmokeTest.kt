@@ -16,11 +16,13 @@ import androidx.compose.ui.test.performTextInput
 import com.example.data.GpuCapabilities
 import com.example.data.ResolvedMedia
 import com.example.data.StreamSourceType
+import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.ui.EngineLabScreen
 import com.example.ui.HomeScreen
 import com.example.ui.PlayerControlsOverlay
 import com.example.ui.PortraitStudioConsole
+import com.example.ui.SubtitleSyncStyleSheet
 import com.example.ui.QuickSvpTuneSheet
 import com.example.viewmodel.FlowSyncUiState
 import org.junit.Assert.assertEquals
@@ -156,10 +158,10 @@ class FlowSyncUiSmokeTest {
         assertFalse("Switch must push showTelemetryHud = false", latestTelemetryHud)
     }
 
-    // --- 4. Player HUD overflow menu ----------------------------------------------------------
+    // --- 4. Player HUD direct essential controls ----------------------------------------------
 
     @Test
-    fun `player more button expands and collapses the secondary action strip`() {
+    fun `player hud exposes direct pip subtitles and audio controls`() {
         composeRule.setContent {
             PlayerControlsOverlay(
                 uiState = FlowSyncUiState(currentMedia = testMedia, isPlaying = true),
@@ -191,17 +193,11 @@ class FlowSyncUiSmokeTest {
             )
         }
 
-        // Calm HUD: back, title and the overflow button only.
+        // Essential controls are directly reachable without an overflow tap.
         composeRule.onNodeWithTag("player_back_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("player_more_menu_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("subtitles_button").assertDoesNotExist()
-
-        composeRule.onNodeWithTag("player_more_menu_button").performClick()
+        composeRule.onNodeWithTag("player_pip_button").assertIsDisplayed()
         composeRule.onNodeWithTag("subtitles_button").assertIsDisplayed()
         composeRule.onNodeWithTag("audio_track_button").assertIsDisplayed()
-
-        composeRule.onNodeWithTag("player_more_menu_button").performClick()
-        composeRule.onNodeWithTag("subtitles_button").assertDoesNotExist()
     }
 
     // --- 5. Home launcher + empty state -------------------------------------------------------
@@ -221,8 +217,6 @@ class FlowSyncUiSmokeTest {
                 onPickLocalVideo = {},
                 onPickLocalPlaylist = {},
                 onDeleteRecent = {},
-                onPlayShowcaseQueue = {},
-                onEnqueueItem = {},
                 onOpenEngineLab = {},
                 onCycleThemeMode = {}
             )
@@ -254,12 +248,54 @@ class FlowSyncUiSmokeTest {
                 onPickLocalVideo = {},
                 onPickLocalPlaylist = {},
                 onDeleteRecent = {},
-                onPlayShowcaseQueue = {},
-                onEnqueueItem = {},
                 onOpenEngineLab = {},
                 onCycleThemeMode = {}
             )
         }
         composeRule.onNodeWithTag("clear_url_button").assertIsDisplayed()
+    }
+    @Test
+    fun `subtitle style sheet edits colour, outline and lift`() {
+        var style by mutableStateOf(SubtitleStyleConfig())
+        composeRule.setContent {
+            // rememberState so the sheet recomposes with each edit, like the real PlayerScreen.
+            var current by remember { mutableStateOf(style) }
+            style = current
+            SubtitleSyncStyleSheet(
+                style = current,
+                hasExternalSubtitle = false,
+                onUpdateSubtitleStyle = { transform -> current = transform(current) },
+                onResetSubtitleStyle = { current = SubtitleStyleConfig() }
+            )
+        }
+
+        composeRule.onNodeWithTag("subtitle_color_cyan").performScrollTo().performClick()
+        composeRule.onNodeWithTag("subtitle_outline_switch").performScrollTo().performClick()
+        composeRule.onNodeWithTag("subtitle_lift_slider").performScrollTo().assertIsDisplayed()
+
+        assertEquals(0xFF7DE3F4L, style.textColorArgb)
+        assertTrue(style.edgeOutline)
+        // The earlier backdrop and position contracts must survive the new controls.
+        composeRule.onNodeWithTag("subtitle_backdrop_80").assertExists()
+        composeRule.onNodeWithTag("subtitle_pos_24").assertExists()
+    }
+
+    @Test
+    fun `home header shows the hardware pill and theme toggle`() {
+        composeRule.setContent {
+            HomeScreen(
+                uiState = FlowSyncUiState(recentStreams = emptyList(), curatedStreams = emptyList()),
+                onUrlChange = {},
+                onPlayUrl = { _, _ -> },
+                onPickLocalVideo = {},
+                onPickLocalPlaylist = {},
+                onDeleteRecent = {},
+                onOpenEngineLab = {},
+                onCycleThemeMode = {}
+            )
+        }
+        composeRule.onNodeWithText("120Hz \u00B7 BM2L").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_theme_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("toggle_discovery_section").assertIsDisplayed()
     }
 }

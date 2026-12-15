@@ -35,12 +35,19 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import com.example.BuildConfig
 import com.example.data.AbLoopBounds
 import com.example.data.AppThemeMode
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateInfo
 import com.example.data.AudioEnhancementConfig
 import com.example.data.AudioPreset
 import com.example.data.BenchmarkSummary
 import com.example.data.CuratedTestStream
+import com.example.data.DiscoveryCategory
+import com.example.data.DiscoveryPage
+import com.example.data.DiscoveryPager
+import com.example.data.DiscoveryVideo
 import com.example.data.ExternalSubtitleConfig
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
@@ -115,6 +122,23 @@ data class FlowSyncUiState(
     val sourceFrameRate: Float = 0f,
     /** Device thermal pressure, mapped to the interpolation work the engine is allowed to do. */
     val thermalTier: ThermalThrottleTier = ThermalThrottleTier.NONE,
+    /** YouTube discovery rail on Home (metadata only, fetched lazily). */
+    val discoveryVideos: List<DiscoveryVideo> = emptyList(),
+    /** Page cache so "previous page" is instant; index points at the page on screen. */
+    val discoveryPages: List<DiscoveryPage> = emptyList(),
+    val discoveryPageIndex: Int = 0,
+    /** Text in the discovery search box, and the query that was actually executed (null = category). */
+    val discoveryQuery: String = "",
+    val discoveryActiveQuery: String? = null,
+    val isDiscoverySearchOpen: Boolean = false,
+    val discoveryCategory: DiscoveryCategory = DiscoveryCategory.DEFAULT,
+    val isDiscoveryLoading: Boolean = false,
+    val discoveryError: String? = null,
+    /** User folded the discovery rail away; persisted. */
+    val isDiscoveryCollapsed: Boolean = false,
+    /** Set when a newer GitHub release exists for this build. */
+    val availableUpdate: AppUpdateInfo? = null,
+    val isCheckingForUpdates: Boolean = false,
     val manualZoom: Float = 1.0f,
     val panOffsetX: Float = 0f,
     val panOffsetY: Float = 0f,
@@ -170,6 +194,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         .followRedirects(true)
         .build()
     private val streamResolver = YouTubeStreamResolver(httpClient = okHttpClient)
+    private val discoveryExtractor = NewPipeYouTubeExtractor(httpClient = okHttpClient)
     private val onlineSubtitleService = OnlineSubtitleService(httpClient = okHttpClient)
     private val audioEnhancement = AudioEnhancementController()
 
@@ -190,6 +215,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private var resumeToastJob: Job? = null
     private var saveConfigJob: Job? = null
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var updateCheckStarted = false
     private val failedStreamUrls = mutableSetOf<String>()
     private var decoderRecoveryAttempts = 0
     private var currentMediaHasExplicitTitle = false
@@ -214,6 +240,184 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         observePreferences()
         startPositionPolling()
         observeThermalStatus()
+        checkForUpdatesOncePerSession()
+    }
+
+    // --- Home discovery ----------------------------------------------------------------
+
+    /** Loads the current category rail. Safe to call repeatedly; no-ops while already fetching. */
+    fun refreshDiscovery(force: Boolean = false) {
+        val state = _uiState.value
+        if (state.isDiscoveryLoading) return
+        if (!force && state.discoveryPages.isNotEmpty()) return
+        loadDiscoveryPage(cursor = null, resetPages = true)
+    }
+
+    fun setDiscoveryCategory(category: DiscoveryCategory) {
+        if (_uiState.value.discoveryCategory == category && _uiState.value.discoveryActiveQuery == null) return
+        _uiState.update {
+            it.copy(
+                discoveryCategory = category,
+                discoveryActiveQuery = null,
+                discoveryPages = emptyList(),
+                discoveryPageIndex = 0,
+                discoveryVideos = emptyList(),
+                discoveryError = null
+            )
+        }
+        viewModelScope.launch {
+            preferencesRepo.saveDiscoveryCategory(category)
+            loadDiscoveryPage(cursor = null, resetPages = true)
+        }
+    }
+
+    fun toggleDiscoveryCollapsed() {
+        val collapsed = !_uiState.value.isDiscoveryCollapsed
+        _uiState.update { it.copy(isDiscoveryCollapsed = collapsed) }
+        viewModelScope.launch { preferencesRepo.saveDiscoveryCollapsed(collapsed) }
+        if (!collapsed) refreshDiscovery()
+    }
+
+    // --- Discovery search + paging ------------------------------------------------------
+
+    fun openDiscoverySearch() {
+        _uiState.update { it.copy(isDiscoverySearchOpen = true) }
+    }
+
+    /** Closing search drops the query and falls back to the persisted category rail. */
+    fun closeDiscoverySearch() {
+        val hadQuery = _uiState.value.discoveryActiveQuery != null
+        _uiState.update {
+            it.copy(
+                isDiscoverySearchOpen = false,
+                discoveryQuery = "",
+                discoveryActiveQuery = null,
+                discoveryPages = emptyList(),
+                discoveryPageIndex = 0,
+                discoveryVideos = emptyList(),
+                discoveryError = null
+            )
+        }
+        if (hadQuery) loadDiscoveryPage(cursor = null, resetPages = true)
+    }
+
+    fun setDiscoveryQuery(query: String) {
+        _uiState.update { it.copy(discoveryQuery = query) }
+    }
+
+    fun runDiscoverySearch() {
+        val query = _uiState.value.discoveryQuery.trim()
+        if (query.isEmpty()) {
+            closeDiscoverySearch()
+            return
+        }
+        _uiState.update {
+            it.copy(
+                isDiscoverySearchOpen = true,
+                discoveryActiveQuery = query,
+                discoveryPages = emptyList(),
+                discoveryPageIndex = 0,
+                discoveryVideos = emptyList(),
+                discoveryError = null
+            )
+        }
+        loadDiscoveryPage(cursor = null, resetPages = true)
+    }
+
+    fun nextDiscoveryPage() {
+        val state = _uiState.value
+        if (state.isDiscoveryLoading) return
+        val cursor = state.discoveryPages.getOrNull(state.discoveryPageIndex)?.nextToken ?: return
+        loadDiscoveryPage(cursor = cursor, resetPages = false)
+    }
+
+    /** Pages already fetched are reused, so going back never re-hits the network. */
+    fun previousDiscoveryPage() {
+        val state = _uiState.value
+        if (state.isDiscoveryLoading) return
+        val target = state.discoveryPageIndex - 1
+        val page = state.discoveryPages.getOrNull(target) ?: return
+        _uiState.update {
+            it.copy(discoveryPageIndex = target, discoveryVideos = page.videos, discoveryError = null)
+        }
+    }
+
+    private fun loadDiscoveryPage(cursor: String?, resetPages: Boolean) {
+        val state = _uiState.value
+        val query = state.discoveryActiveQuery ?: state.discoveryCategory.query
+        _uiState.update { it.copy(isDiscoveryLoading = true, discoveryError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                discoveryExtractor.searchPaged(
+                    query = query,
+                    cursor = cursor,
+                    limit = NewPipeYouTubeExtractor.DISCOVERY_LIMIT
+                )
+            }
+            result.fold(
+                onSuccess = { page ->
+                    _uiState.update { current ->
+                        val pages = if (resetPages) {
+                            listOf(page)
+                        } else {
+                            DiscoveryPager.append(current.discoveryPages, page)
+                        }
+                        val index = if (resetPages) 0 else pages.lastIndex
+                        current.copy(
+                            discoveryPages = pages,
+                            discoveryPageIndex = index,
+                            discoveryVideos = pages.getOrNull(index)?.videos.orEmpty(),
+                            isDiscoveryLoading = false,
+                            discoveryError = if (page.videos.isEmpty()) {
+                                "No videos found for \"$query\""
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    Log.w(TAG, "Discovery failed for '$query' (cursor=$cursor): ${err.message}")
+                    _uiState.update {
+                        it.copy(
+                            isDiscoveryLoading = false,
+                            discoveryError = "Discovery is offline right now"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    // --- In-app updates ----------------------------------------------------------------
+
+    private fun checkForUpdatesOncePerSession() {
+        if (updateCheckStarted) return
+        updateCheckStarted = true
+        checkForUpdates(force = false)
+    }
+
+    fun checkForUpdates(force: Boolean) {
+        if (_uiState.value.isCheckingForUpdates) return
+        _uiState.update { it.copy(isCheckingForUpdates = true) }
+        viewModelScope.launch {
+            val info = AppUpdateChecker.check(okHttpClient, BuildConfig.VERSION_NAME)
+            Log.d(TAG, "update check: ${info?.latestVersion ?: "up to date"}")
+            _uiState.update { it.copy(availableUpdate = info, isCheckingForUpdates = false) }
+            if (force) {
+                _uiState.update {
+                    it.copy(
+                        sharedBannerMessage = info?.let { update ->
+                            "FlowSync ${update.latestVersion} is available"
+                        } ?: "FlowSync is up to date (${BuildConfig.VERSION_NAME})"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(availableUpdate = null) }
     }
 
     /**
@@ -537,6 +741,20 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             preferencesRepo.watchProgressFlow.collect { progressMap ->
                 _uiState.update { it.copy(watchProgress = progressMap) }
+            }
+        }
+        viewModelScope.launch {
+            preferencesRepo.discoveryPreferencesFlow.collect { discovery ->
+                val categoryChanged = discovery.category != _uiState.value.discoveryCategory
+                _uiState.update {
+                    it.copy(
+                        discoveryCategory = discovery.category,
+                        isDiscoveryCollapsed = discovery.collapsed,
+                        discoveryVideos = if (categoryChanged) emptyList() else it.discoveryVideos,
+                        discoveryPages = if (categoryChanged) emptyList() else it.discoveryPages,
+                        discoveryPageIndex = if (categoryChanged) 0 else it.discoveryPageIndex
+                    )
+                }
             }
         }
     }
@@ -1904,14 +2122,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
 
     fun updateSubtitleStyle(transform: (SubtitleStyleConfig) -> SubtitleStyleConfig) {
         val prevStyle = _uiState.value.svpConfig.subtitleStyle
-        val nextStyle = transform(prevStyle).let { s ->
-            s.copy(
-                delayMs = s.delayMs.coerceIn(-10_000L, 10_000L),
-                fontSizeSp = s.fontSizeSp.coerceIn(11f, 30f),
-                bottomMarginDp = s.bottomMarginDp.coerceIn(8, 120),
-                backdropOpacity = s.backdropOpacity.coerceIn(0f, 0.95f)
-            )
-        }
+        val nextStyle = transform(prevStyle).clamped()
         updateSvpConfig { it.copy(subtitleStyle = nextStyle) }
 
         if (nextStyle.delayMs != prevStyle.delayMs) {

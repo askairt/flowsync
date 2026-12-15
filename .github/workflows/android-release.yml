@@ -31,7 +31,20 @@ jobs:
             echo "No release tag resolved."
             exit 1
           fi
+          # v1.5.0 -> VERSION_NAME=1.5.0, VERSION_CODE=10500 (major*10000 + minor*100 + patch)
+          VERSION_NAME="$(printf '%s' "$TAG" | sed -E 's/^[vV]//')"
+          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Release tag '$TAG' is not semantic (expected vMAJOR.MINOR.PATCH)."
+            exit 1
+          fi
+          MAJOR="$(printf '%s' "$VERSION_NAME" | cut -d. -f1)"
+          MINOR="$(printf '%s' "$VERSION_NAME" | cut -d. -f2)"
+          PATCH="$(printf '%s' "$VERSION_NAME" | cut -d. -f3)"
+          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Building FlowSync ${VERSION_NAME} (${VERSION_CODE})"
 
       - name: Checkout release tag
         uses: actions/checkout@v4
@@ -71,7 +84,10 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: |
+          ./gradlew :app:assembleRelease --stacktrace \
+            -PversionName="${{ steps.meta.outputs.version_name }}" \
+            -PversionCode="${{ steps.meta.outputs.version_code }}"
 
       - name: Upload Signed Release APK to GitHub Release
         env:

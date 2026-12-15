@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Material You monochrome layer: alpha hierarchy preserves the 3-frame motion trail -->
+    <path
+        android:pathData="M40,40.5 L32.8,36.2 Q30,34.6 30,37.8 L30,70.2 Q30,73.4 32.8,71.8 L40,67.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M54,41 L45.8,36.2 Q43,34.6 43,37.8 L43,70.2 Q43,73.4 45.8,71.8 L54,67"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Main play triangle -->
+    <path
+        android:pathData="M56,41 Q56,37.5 59.2,39.2 L79.2,51.2 Q82.4,54 79.2,56.8 L59.2,68.8 Q56,70.5 56,67 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Motion vector line + nodes -->
+    <path
+        android:pathData="M36,54 L49,54"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="2"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M49,54 L56,54"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.75"
+        android:strokeWidth="2" />
+    <path
+        android:pathData="M36,51.4 A2.6,2.6 0 1,0 36,56.6 A2.6,2.6 0 1,0 36,51.4 Z"
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.45" />
+    <path
+        android:pathData="M49,51.4 A2.6,2.6 0 1,0 49,56.6 A2.6,2.6 0 1,0 49,51.4 Z"
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.75" />
+</vector>
