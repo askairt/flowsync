@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -30,14 +31,23 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateDownloadState
 import com.example.data.TargetFpsMode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.io.File
 import com.example.stream.ExternalIntentParser
 import com.example.ui.AppUpdateDialog
 import com.example.ui.FlowSyncApp
@@ -338,15 +348,59 @@ class MainActivity : ComponentActivity() {
                     onCheckForUpdates = { viewModel.checkForUpdates(force = true) }
                 )
 
+                val updateScope = rememberCoroutineScope()
+                var updateDownloadState by remember { mutableStateOf<AppUpdateDownloadState>(AppUpdateDownloadState.Idle) }
+                var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+                val updateHttpClient = remember {
+                    OkHttpClient.Builder()
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build()
+                }
+
                 uiState.availableUpdate?.let { update ->
                     if (showUpdateDialog) {
                         AppUpdateDialog(
                             update = update,
+                            downloadState = updateDownloadState,
                             onDismiss = {
+                                updateDownloadJob?.cancel()
+                                updateDownloadJob = null
+                                updateDownloadState = AppUpdateDownloadState.Idle
                                 showUpdateDialog = false
                                 viewModel.dismissUpdateBanner()
                             },
                             onDownload = {
+                                val apkUrl = update.apkUrl
+                                if (apkUrl.isNullOrBlank()) {
+                                    showUpdateDialog = false
+                                    openUpdateDownload(update)
+                                } else {
+                                    updateDownloadJob?.cancel()
+                                    updateDownloadState = AppUpdateDownloadState.Downloading(0L, -1L)
+                                    updateDownloadJob = updateScope.launch {
+                                        val dest = File(File(cacheDir, "updates"), "flowsync-${update.latestVersion}.apk")
+                                        val result = AppUpdateChecker.downloadApk(
+                                            client = updateHttpClient,
+                                            apkUrl = apkUrl,
+                                            destFile = dest,
+                                            onProgress = { downloaded, total ->
+                                                updateDownloadState = AppUpdateDownloadState.Downloading(downloaded, total)
+                                            }
+                                        )
+                                        result.onSuccess { apkFile ->
+                                            updateDownloadState = AppUpdateDownloadState.ReadyToInstall(apkFile)
+                                            launchApkInstaller(apkFile)
+                                        }.onFailure { err ->
+                                            updateDownloadState = AppUpdateDownloadState.Error(
+                                                err.message ?: "Download failed"
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onInstallApk = { apkFile -> launchApkInstaller(apkFile) },
+                            onOpenBrowser = {
                                 showUpdateDialog = false
                                 openUpdateDownload(update)
                             }
@@ -354,6 +408,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /** Launches Android's package installer for a downloaded APK via FileProvider. */
+    private fun launchApkInstaller(apkFile: File) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                val settingsIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(settingsIntent)
+                return
+            }
+            val contentUri = FileProvider.getUriForFile(
+                this,
+                "${packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        }.onFailure { err ->
+            android.util.Log.w("FlowSyncUpdate", "Cannot launch APK installer: ${err.message}")
         }
     }
 

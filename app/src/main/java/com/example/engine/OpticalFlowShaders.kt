@@ -118,6 +118,10 @@ object OpticalFlowShaders {
         uniform float uVectorGridCount;
         uniform float uFlowBias;
         uniform float uFlowScale;
+        // Exact dimensions of uFlowTex in texels: 160x90 on the GPU fine level (BM2L), 80x45 on
+        // the thermally throttled coarse-only level (BM1L), or the CPU estimator's flow grid.
+        // Needed so the weighted 4-tap fetch below can address texel centres directly.
+        uniform highp vec2 uFlowTexSize;
         uniform float uIsBidirGpuFlow;
         uniform float uPictureContrast;
         uniform float uPictureSaturation;
@@ -163,6 +167,77 @@ object OpticalFlowShaders {
             return clamp(c, 0.0, 1.0);
         }
 
+        // Confidence- & divergence-weighted 4-tap bilinear motion-vector fetch (SmoothMotion-style).
+        // A raw texture2D() on the flow texture averages the vectors of the four blocks around the
+        // sample point with plain bilinear weights — including the blocks on the OTHER side of a
+        // sharp moving silhouette (hands, hair, collars). Warping with such a blended vector tears
+        // both sides of the edge towards each other. Sampling the four texel centres explicitly
+        // and weighting each tap by its bilinear weight TIMES its quality (confidence, penalised
+        // by the divergence/occlusion signal) lets trustworthy taps dominate the blend without any
+        // extra flow pass. GLSL ES 1.00: texel centres come from uFlowTexSize, never from
+        // ES 3.0-only builtins, so the shader still links cleanly on GLES 2.0.
+        vec4 sampleMotionWeighted(highp vec2 uv) {
+            highp vec2 texel = 1.0 / max(uFlowTexSize, vec2(1.0));
+            highp vec2 grid = uv * uFlowTexSize - vec2(0.5);
+            highp vec2 base = floor(grid);
+            highp vec2 f = fract(grid);
+
+            // The four surrounding flow texel centres (p00 = lower-left ... p11 = upper-right).
+            highp vec2 p00 = (base + vec2(0.5, 0.5)) * texel;
+            highp vec2 p10 = (base + vec2(1.5, 0.5)) * texel;
+            highp vec2 p01 = (base + vec2(0.5, 1.5)) * texel;
+            highp vec2 p11 = (base + vec2(1.5, 1.5)) * texel;
+
+            vec4 t00 = texture2D(uFlowTex, p00);
+            vec4 t10 = texture2D(uFlowTex, p10);
+            vec4 t01 = texture2D(uFlowTex, p01);
+            vec4 t11 = texture2D(uFlowTex, p11);
+
+            // Per-tap quality: never zero (a fully silenced tap would distort the normalisation),
+            // but low-confidence blocks and blocks flagged divergent/occluded barely vote. In the
+            // single-direction flow every backend stores divergence/occlusion in .a; a bidirectional
+            // GPU flow would store an occlusion *balance* there (0.5 = balanced), which says nothing
+            // about quality, so only the confidence applies.
+            mediump float q00 = max(t00.b, 0.05);
+            mediump float q10 = max(t10.b, 0.05);
+            mediump float q01 = max(t01.b, 0.05);
+            mediump float q11 = max(t11.b, 0.05);
+            if (uIsBidirGpuFlow < 0.5) {
+                q00 *= clamp(1.0 - 0.75 * t00.a, 0.0, 1.0);
+                q10 *= clamp(1.0 - 0.75 * t10.a, 0.0, 1.0);
+                q01 *= clamp(1.0 - 0.75 * t01.a, 0.0, 1.0);
+                q11 *= clamp(1.0 - 0.75 * t11.a, 0.0, 1.0);
+            }
+
+            highp float w00 = (1.0 - f.x) * (1.0 - f.y);
+            highp float w10 = f.x * (1.0 - f.y);
+            highp float w01 = (1.0 - f.x) * f.y;
+            highp float w11 = f.x * f.y;
+
+            // Blend the ENCODED vectors: the bias/scale mapping is linear/monotonic, so blending
+            // .rg here decodes to exactly the quality-weighted mean of the decoded vectors.
+            highp float wSum = w00 * q00 + w10 * q10 + w01 * q01 + w11 * q11;
+            highp vec2 blendedRg =
+                t00.rg * (w00 * q00) + t10.rg * (w10 * q10) +
+                t01.rg * (w01 * q01) + t11.rg * (w11 * q11);
+            blendedRg /= max(wSum, 1e-4);
+
+            // Keep the per-pixel quality signals CONSERVATIVE so downstream gates never dilute:
+            // the confidence collapses to ~0 on a hard cut (flowSample.b < 0.02 fallback) and the
+            // divergence drives the occlusion mask — a weighted average of either would let a
+            // boundary pixel sneak past a gate that every one of its taps actually failed.
+            mediump float minConf = min(min(t00.b, t10.b), min(t01.b, t11.b));
+            mediump float confidence = min(minConf, wSum);
+            mediump float divergence = max(max(t00.a, t10.a), max(t01.a, t11.a));
+            if (uIsBidirGpuFlow > 0.5) {
+                // Occlusion balance is directional, not a badness score: keep the plain bilinear
+                // mean so the occBias blend stays centred where the four taps disagree.
+                divergence = (t00.a * w00 + t10.a * w10 + t01.a * w01 + t11.a * w11);
+            }
+
+            return vec4(blendedRg, confidence, divergence);
+        }
+
         void main() {
             highp vec2 uv = vTexCoord;
 
@@ -182,7 +257,7 @@ object OpticalFlowShaders {
                 }
             }
 
-            vec4 flowSample = texture2D(uFlowTex, uv);
+            vec4 flowSample = sampleMotionWeighted(uv);
             // Confidence collapses to ~0 on a hard cut (and on very bad matches), which is a reliable
             // per-pixel cue to fall back to real frames for both the GPU block-match and CPU flows.
             bool gpuSceneCut = flowSample.b < 0.02;

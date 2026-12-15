@@ -279,6 +279,10 @@ class SvpGlRenderer(
 
     /** True when the last GPU frame only ran the coarse level (thermal throttle). */
     @Volatile private var gpuFlowCoarseOnly = false
+
+    // Cached location of the present pass' uFlowTexSize (resolved once after program creation;
+    // reset together with the program handles on context loss).
+    private var presentFlowTexSizeLoc = -1
     private var cutMeanFbo = 0
     private var cutMeanTex = 0
     private var progCutMean = 0
@@ -474,6 +478,7 @@ class SvpGlRenderer(
         progBlockMatch = 0
         progBlockMatchRefine = 0
         progMcfiPresent = 0
+        presentFlowTexSizeLoc = -1
         frameFboW = 0
         frameFboH = 0
         frameFbos.fill(0)
@@ -585,17 +590,35 @@ class SvpGlRenderer(
         if (decodedFrameCount > 0L) {
             val prevSlot = 1 - currSlot
             val activeIsGpu = useGpuFlow || cpuFlowTex == 0
-            val activeFlowTex = when {
-                !activeIsGpu -> cpuFlowTex
+            val activeFlowTex: Int
+            val activeFlowTexW: Int
+            val activeFlowTexH: Int
+            when {
+                !activeIsGpu -> {
+                    activeFlowTex = cpuFlowTex
+                    // The CPU backend's flow grid dimensions (exact size of the uploaded texture).
+                    activeFlowTexW = cpuFlowTexW.coerceAtLeast(1)
+                    activeFlowTexH = cpuFlowTexH.coerceAtLeast(1)
+                }
                 // Coarse-only (thermal MODERATE) presents the coarse median directly: the flow is
                 // stored in UV, so the present pass samples it with the same decode math.
-                gpuFlowCoarseOnly -> coarseMedianTex
-                else -> flowMedianTex
+                gpuFlowCoarseOnly -> {
+                    activeFlowTex = coarseMedianTex
+                    activeFlowTexW = BM_COARSE_W
+                    activeFlowTexH = BM_COARSE_H
+                }
+                else -> {
+                    activeFlowTex = flowMedianTex
+                    activeFlowTexW = BM_W
+                    activeFlowTexH = BM_H
+                }
             }
             drawMcfiPresentPass(
                 prevTex = frameTexs[prevSlot],
                 currTex = frameTexs[currSlot],
                 flowTex = activeFlowTex,
+                flowTexWidth = activeFlowTexW,
+                flowTexHeight = activeFlowTexH,
                 alpha = effectiveAlpha,
                 interpolationEnabled = interpolationEnabled,
                 sceneCut = sceneCutDetected,
@@ -1028,6 +1051,8 @@ class SvpGlRenderer(
         prevTex: Int,
         currTex: Int,
         flowTex: Int,
+        flowTexWidth: Int,
+        flowTexHeight: Int,
         alpha: Float,
         interpolationEnabled: Boolean,
         sceneCut: Boolean,
@@ -1067,6 +1092,15 @@ class SvpGlRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTex"), 2)
+        // Exact flow texture dimensions for the weighted 4-tap motion fetch (cached location).
+        if (presentFlowTexSizeLoc < 0) {
+            presentFlowTexSizeLoc = GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTexSize")
+        }
+        GLES20.glUniform2f(
+            presentFlowTexSizeLoc,
+            flowTexWidth.coerceAtLeast(1).toFloat(),
+            flowTexHeight.coerceAtLeast(1).toFloat()
+        )
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cutMeanTex)

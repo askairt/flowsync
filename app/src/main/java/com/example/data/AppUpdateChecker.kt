@@ -2,10 +2,14 @@ package com.example.data
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.coroutines.coroutineContext
 
 /** One newer GitHub release that FlowSync can offer to the user. */
 data class AppUpdateInfo(
@@ -16,6 +20,17 @@ data class AppUpdateInfo(
     val apkUrl: String?
 ) {
     val headline: String get() = "FlowSync $latestVersion is available"
+}
+
+/** In-app APK download & install state for [com.example.ui.AppUpdateDialog]. */
+sealed interface AppUpdateDownloadState {
+    data object Idle : AppUpdateDownloadState
+    data class Downloading(val downloadedBytes: Long, val totalBytes: Long) : AppUpdateDownloadState {
+        val fraction: Float?
+            get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+    }
+    data class ReadyToInstall(val apkFile: File) : AppUpdateDownloadState
+    data class Error(val message: String) : AppUpdateDownloadState
 }
 
 /**
@@ -115,6 +130,68 @@ object AppUpdateChecker {
         }.getOrElse { err ->
             Log.d(TAG, "Release check skipped: ${err.message}")
             null
+        }
+    }
+
+    /**
+     * Streams a release APK into [destFile] (via a `.tmp` staging file) while reporting progress.
+     * Cleans up partial files on failure or cancellation.
+     */
+    suspend fun downloadApk(
+        client: OkHttpClient,
+        apkUrl: String,
+        destFile: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val tmpFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        runCatching {
+            destFile.parentFile?.mkdirs()
+            if (tmpFile.exists()) tmpFile.delete()
+
+            val request = Request.Builder()
+                .url(apkUrl)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", "FlowSync-Updater")
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Download failed (HTTP ${response.code})")
+                }
+                val body = response.body ?: error("Empty response body")
+                val totalBytes = body.contentLength()
+                var downloaded = 0L
+                var lastReportMs = 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 80L || (totalBytes > 0L && downloaded >= totalBytes)) {
+                                lastReportMs = now
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                onProgress(downloaded, totalBytes)
+            }
+
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            destFile
+        }.onFailure {
+            tmpFile.delete()
         }
     }
 }

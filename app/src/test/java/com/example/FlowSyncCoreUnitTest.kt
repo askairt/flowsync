@@ -1156,4 +1156,109 @@ class FlowSyncCoreUnitTest {
         assertEquals(DiscoveryPager.MAX_CACHED_PAGES, pages.size)
         assertEquals("t${DiscoveryPager.MAX_CACHED_PAGES + 2}", pages.last().nextToken)
     }
+
+    // ------------------------------------------------------------------
+    // Weighted 4-tap motion fetch (MCFI_WARP_PRESENT_FS)
+    // ------------------------------------------------------------------
+
+    @Test
+    fun weightedMotionFetchShaderIsGles20SafeAndWired() {
+        val present = com.example.engine.OpticalFlowShaders.MCFI_WARP_PRESENT_FS
+
+        assertTrue(
+            "Present pass must declare the uFlowTexSize uniform",
+            present.contains("uniform highp vec2 uFlowTexSize;")
+        )
+        assertTrue(
+            "Present pass must define sampleMotionWeighted",
+            present.contains("vec4 sampleMotionWeighted(highp vec2 uv)")
+        )
+        assertTrue(
+            "Present pass must fetch flow through sampleMotionWeighted(uv)",
+            present.contains("vec4 flowSample = sampleMotionWeighted(uv);")
+        )
+        assertFalse(
+            "Raw single-tap flow fetch must be gone",
+            present.contains("vec4 flowSample = texture2D(uFlowTex, uv);")
+        )
+
+        // MCFI_WARP_PRESENT_FS is GLSL ES 1.00 (#version 100): texel-centre addressing must come
+        // from uFlowTexSize, never from ES 3.0-only builtins that would break GLES 2.0 linking.
+        assertFalse(present.contains("texelFetch"))
+        assertFalse(present.contains("textureSize"))
+        assertFalse(present.contains("#version 300 es"))
+    }
+
+    @Test
+    fun weightedMotionFetchQualityWeightingMathIsConservative() {
+        // Pure-JVM mirror of the shader's tap weighting: bilinear weight * quality factor
+        // (max(conf, 0.05) * (1 - 0.75 * divergence)), normalised by max(wSum, 1e-4).
+        fun quality(conf: Float, div: Float): Float =
+            conf.coerceAtLeast(0.05f) * (1f - 0.75f * div.coerceIn(0f, 1f))
+
+        fun blend(
+            weights: List<Float>,
+            confs: List<Float>,
+            divs: List<Float>,
+            mvs: List<Float>
+        ): Triple<Float, Float, Float> {
+            val qs = weights.indices.map { weights[it] * quality(confs[it], divs[it]) }
+            val wSum = qs.sum()
+            val mv = qs.indices.sumOf { (qs[it] * mvs[it]).toDouble() }.toFloat() / maxOf(wSum, 1e-4f)
+            // Confidence stays conservative (never diluted above the worst tap), divergence is a max.
+            val conf = minOf(confs.min(), wSum)
+            val div = divs.max()
+            return Triple(mv, conf, div)
+        }
+
+        // 1. A high-confidence tap next to a low-confidence neighbour must dominate the vector.
+        val (mv1, conf1, _) = blend(
+            weights = listOf(0.25f, 0.25f, 0.25f, 0.25f),
+            confs = listOf(1.0f, 1.0f, 1.0f, 0.05f),
+            divs = listOf(0f, 0f, 0f, 0f),
+            mvs = listOf(0.8f, 0.8f, 0.8f, 0.0f)
+        )
+        assertTrue("Trustworthy taps must dominate the blended vector", mv1 > 0.6f)
+        assertTrue("Confidence must stay at/below the worst tap", conf1 <= 0.05f + 1e-6f)
+
+        // 2. High divergence on one tap must down-weight it, not just the confidence.
+        val (mv2, _, div2) = blend(
+            weights = listOf(0.25f, 0.25f, 0.25f, 0.25f),
+            confs = listOf(1f, 1f, 1f, 1f),
+            divs = listOf(0f, 0f, 0f, 1.0f),
+            mvs = listOf(0.4f, 0.4f, 0.4f, 0.0f)
+        )
+        assertTrue("Divergent tap must be down-weighted", mv2 > 0.3f)
+        assertEquals(1.0f, div2, 1e-6f)
+
+        // 3. Hard cut (all taps conf ~0): the < 0.02 gate must survive the fetch untouched.
+        val (_, conf3, _) = blend(
+            weights = listOf(0.25f, 0.25f, 0.25f, 0.25f),
+            confs = listOf(0.01f, 0.01f, 0.01f, 0.01f),
+            divs = listOf(0f, 0f, 0f, 0f),
+            mvs = listOf(0.9f, 0.9f, 0.9f, 0.9f)
+        )
+        assertTrue("Hard-cut confidence gate must not be diluted", conf3 < 0.02f)
+
+        // 4. Uniform high-quality field: plain bilinear result is reproduced exactly.
+        val (mv4, conf4, div4) = blend(
+            weights = listOf(0.1f, 0.2f, 0.3f, 0.4f),
+            confs = listOf(1f, 1f, 1f, 1f),
+            divs = listOf(0f, 0f, 0f, 0f),
+            mvs = listOf(0.1f, 0.2f, 0.3f, 0.4f)
+        )
+        assertEquals(0.3f, mv4, 1e-5f)
+        assertEquals(1.0f, conf4, 1e-6f)
+        assertEquals(0.0f, div4, 1e-6f)
+    }
+
+    @Test
+    fun flowTextureDimensionsMatchWeightedFetchExpectations() {
+        // The renderer passes these exact grid sizes as uFlowTexSize for each active flow texture:
+        // fine 160x90 (BM2L), coarse 80x45 (BM1L thermal), CPU grid at runtime.
+        assertEquals(160, com.example.engine.SvpGlRenderer.BM_W)
+        assertEquals(90, com.example.engine.SvpGlRenderer.BM_H)
+        assertEquals(80, com.example.engine.SvpGlRenderer.BM_COARSE_W)
+        assertEquals(45, com.example.engine.SvpGlRenderer.BM_COARSE_H)
+    }
 }
