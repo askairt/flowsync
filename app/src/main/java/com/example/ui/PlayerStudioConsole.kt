@@ -1,8 +1,10 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Tune
@@ -45,6 +49,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +83,7 @@ import com.example.viewmodel.FlowSyncUiState
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PortraitStudioConsole(
     uiState: FlowSyncUiState,
@@ -85,6 +94,7 @@ internal fun PortraitStudioConsole(
 ) {
     val config = uiState.svpConfig
     val telemetry = uiState.telemetry
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.background(MaterialTheme.colorScheme.background),
@@ -133,7 +143,144 @@ internal fun PortraitStudioConsole(
             }
         }
 
-        // 1. Live Optical Telemetry Instrument Card
+        // 1. Essentials: interpolation on/off, motion profile, target frame rate.
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.label_interpolation_switch).uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (config.targetFpsMode == TargetFpsMode.OFF) {
+                                stringResource(R.string.label_interpolation_off)
+                            } else {
+                                stringResource(R.string.label_interpolation_on)
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Switch(
+                        checked = config.targetFpsMode != TargetFpsMode.OFF,
+                        onCheckedChange = { enabled ->
+                            onUpdateSvpConfig {
+                                it.copy(
+                                    targetFpsMode = if (enabled) {
+                                        TargetFpsMode.MATCH_DISPLAY
+                                    } else {
+                                        TargetFpsMode.OFF
+                                    }
+                                )
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary,
+                            uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.testTag("interpolation_switch")
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.label_interpolation_profile).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SvpProfile.entries.forEach { profile ->
+                            FilterChip(
+                                selected = config.svpProfile == profile,
+                                onClick = {
+                                    onUpdateSvpConfig {
+                                        it.copy(
+                                            svpProfile = profile,
+                                            artifactMasking = profile.defaultMasking,
+                                            vectorGrid = profile.defaultGrid,
+                                            motionSmoothness = profile.defaultSmoothness,
+                                            filmShutterBlend = profile.defaultFilmShutterBlend
+                                        )
+                                    }
+                                },
+                                label = { Text(profile.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    labelColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                modifier = Modifier.testTag("quick_svp_profile_${profile.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.label_target_fps).uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "PANEL ${uiState.gpuCapabilities.maxDisplayHz.toInt()} HZ",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TargetFpsMode.entries) { mode ->
+                        val selected = config.targetFpsMode == mode
+                        Surface(
+                            onClick = { onUpdateSvpConfig { it.copy(targetFpsMode = mode) } },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier.testTag("quick_fps_${mode.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.surface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Live Optical Telemetry Instrument Card
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -241,168 +388,179 @@ internal fun PortraitStudioConsole(
             }
         }
 
-        // 2. Target Frame Rate Selector
+        // 3. Low-level tuning, folded away by default so the console stays scannable.
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.label_target_fps).uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "PANEL ${uiState.gpuCapabilities.maxDisplayHz.toInt()} HZ",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(TargetFpsMode.entries) { mode ->
-                        val selected = config.targetFpsMode == mode
-                        Surface(
-                            onClick = { onUpdateSvpConfig { it.copy(targetFpsMode = mode) } },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                }
-                            ),
-                            modifier = Modifier.testTag("quick_fps_${mode.name.lowercase()}")
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.surface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                            )
-                        }
-                    }
-                }
-            }
+            AdvancedTuningCard(
+                expanded = advancedExpanded,
+                onToggle = { advancedExpanded = !advancedExpanded },
+                config = config,
+                maxDisplayHz = uiState.gpuCapabilities.maxDisplayHz,
+                onUpdateSvpConfig = onUpdateSvpConfig,
+                onOpenSvpSheet = onOpenSvpSheet
+            )
         }
+    }
+}
 
-        // 3. Tactile Compute Engine Segmented Control
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "COMPUTE ACCELERATION",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+/**
+ * Collapsible "Advanced Tuning" panel: compute backend, diagnostics overlays and the entry point to
+ * the full calibration sheet. Everything a viewer needs on a daily basis lives above this card.
+ */
+@Composable
+private fun AdvancedTuningCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    config: SvpConfig,
+    maxDisplayHz: Float,
+    onUpdateSvpConfig: ((SvpConfig) -> SvpConfig) -> Unit,
+    onOpenSvpSheet: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                    .testTag("advanced_tuning_header"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.label_advanced_tuning),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.label_advanced_tuning_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Filled.ExpandLess
+                    } else {
+                        Icons.Filled.ExpandMore
+                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Text(
+                        text = "COMPUTE ACCELERATION",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        ComputeBackend.entries.forEach { backend ->
-                            val selected = config.computeBackend == backend
-                            Surface(
-                                onClick = { onUpdateSvpConfig { it.copy(computeBackend = backend) } },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.surface
-                                } else {
-                                    Color.Transparent
-                                },
-                                border = if (selected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                } else null,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("quick_backend_${backend.shortLabel.lowercase()}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ComputeBackend.entries.forEach { backend ->
+                                val selected = config.computeBackend == backend
+                                Surface(
+                                    onClick = { onUpdateSvpConfig { it.copy(computeBackend = backend) } },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("quick_backend_${backend.shortLabel.lowercase()}")
                                 ) {
-                                    if (selected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    Text(
-                                        text = backend.shortLabel,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
                                         }
-                                    )
+                                        Text(
+                                            text = backend.shortLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // 4. Inspection & Tuning Strip
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                QuickToggleTile(
-                    icon = Icons.Filled.Compare,
-                    label = "Split A/B",
-                    active = config.splitScreenCompare,
-                    onClick = { onUpdateSvpConfig { it.copy(splitScreenCompare = !it.splitScreenCompare) } },
-                    tag = "quick_toggle_split",
-                    modifier = Modifier.weight(1f)
-                )
-                QuickToggleTile(
-                    icon = Icons.Filled.GridOn,
-                    label = "Vectors",
-                    active = config.showMotionVectors,
-                    onClick = { onUpdateSvpConfig { it.copy(showMotionVectors = !it.showMotionVectors) } },
-                    tag = "quick_toggle_vectors",
-                    modifier = Modifier.weight(1f)
-                )
-                QuickToggleTile(
-                    icon = Icons.Filled.Visibility,
-                    label = "HUD",
-                    active = config.showTelemetryHud,
-                    onClick = { onUpdateSvpConfig { it.copy(showTelemetryHud = !it.showTelemetryHud) } },
-                    tag = "quick_toggle_hud",
-                    modifier = Modifier.weight(1f)
-                )
-                QuickToggleTile(
-                    icon = Icons.Filled.Tune,
-                    label = "Tune",
-                    active = !config.pictureTuning.isNeutral,
-                    onClick = onOpenSvpSheet,
-                    tag = "quick_open_tune_sheet",
-                    modifier = Modifier.weight(1f)
-                )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        QuickToggleTile(
+                            icon = Icons.Filled.Compare,
+                            label = "Split A/B",
+                            active = config.splitScreenCompare,
+                            onClick = { onUpdateSvpConfig { it.copy(splitScreenCompare = !it.splitScreenCompare) } },
+                            tag = "quick_toggle_split",
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickToggleTile(
+                            icon = Icons.Filled.GridOn,
+                            label = "Vectors",
+                            active = config.showMotionVectors,
+                            onClick = { onUpdateSvpConfig { it.copy(showMotionVectors = !it.showMotionVectors) } },
+                            tag = "quick_toggle_vectors",
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickToggleTile(
+                            icon = Icons.Filled.Visibility,
+                            label = "HUD",
+                            active = config.showTelemetryHud,
+                            onClick = { onUpdateSvpConfig { it.copy(showTelemetryHud = !it.showTelemetryHud) } },
+                            tag = "quick_toggle_hud",
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickToggleTile(
+                            icon = Icons.Filled.Tune,
+                            label = "Tune",
+                            active = !config.pictureTuning.isNeutral,
+                            onClick = onOpenSvpSheet,
+                            tag = "quick_open_tune_sheet",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Text(
+                        text = "Panel ${maxDisplayHz.toInt()} Hz · ${config.vectorGrid.label} grid · ${config.artifactMasking.label} masking",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -645,6 +803,18 @@ internal fun QuickSvpTuneSheet(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        // Telemetry HUD switch lives here so it is reachable from the landscape sidebar and the
+        // portrait sheet alike, without opening the full lab screen.
+        LabSwitchRow(
+            title = stringResource(R.string.label_show_telemetry_hud),
+            subtitle = stringResource(R.string.subtitle_show_telemetry_hud),
+            checked = config.showTelemetryHud,
+            onCheckedChange = { checked -> onUpdateSvpConfig { it.copy(showTelemetryHud = checked) } },
+            tag = "toggle_show_telemetry_hud"
+        )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
         val smoothnessPct = (config.motionSmoothness * 100).roundToInt()
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
@@ -840,6 +1010,50 @@ internal fun QuickSvpTuneSheet(
         AudioEqualizerSection(
             config = config.audioEnhancement,
             onUpdateAudioEnhancement = onUpdateAudioEnhancement
+        )
+    }
+}
+
+@Composable
+private fun LabSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant
+            ),
+            modifier = Modifier.testTag(tag)
         )
     }
 }

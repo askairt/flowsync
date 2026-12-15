@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
@@ -43,6 +46,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +87,8 @@ fun EngineLabScreen(
     onApplyBenchmarkRecommendation: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -240,11 +249,91 @@ fun EngineLabScreen(
                             }
                         }
 
+                    }
+                }
+            }
+
+            // 4. Everyday essentials: on/off, motion profile, target cadence
+            item {
+                LabSection(
+                    kicker = "EVERYDAY CONTROLS",
+                    title = stringResource(R.string.label_interpolation_switch)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (config.targetFpsMode == TargetFpsMode.OFF) {
+                                    stringResource(R.string.label_interpolation_off)
+                                } else {
+                                    stringResource(R.string.label_interpolation_on)
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Switch(
+                                checked = config.targetFpsMode != TargetFpsMode.OFF,
+                                onCheckedChange = { enabled ->
+                                    onUpdateConfig {
+                                        it.copy(
+                                            targetFpsMode = if (enabled) {
+                                                TargetFpsMode.MATCH_DISPLAY
+                                            } else {
+                                                TargetFpsMode.OFF
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("lab_interpolation_switch")
+                            )
+                        }
+
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.label_interpolation_profile).uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SvpProfile.entries.forEach { profile ->
+                                    TactileOptionPill(
+                                        label = profile.label,
+                                        selected = config.svpProfile == profile,
+                                        onClick = {
+                                            onUpdateConfig {
+                                                it.copy(
+                                                    svpProfile = profile,
+                                                    artifactMasking = profile.defaultMasking,
+                                                    vectorGrid = profile.defaultGrid,
+                                                    motionSmoothness = profile.defaultSmoothness,
+                                                    filmShutterBlend = profile.defaultFilmShutterBlend
+                                                )
+                                            }
+                                        },
+                                        tag = "svp_profile_${profile.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -252,90 +341,41 @@ fun EngineLabScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "CPU Optical Flow Worker Threads",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = stringResource(R.string.label_target_fps).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "${config.cpuThreads} / ${capabilities.cpuCores} CORES",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "PANEL ${capabilities.maxDisplayHz.toInt()} HZ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Slider(
-                                value = config.cpuThreads.toFloat(),
-                                onValueChange = { v ->
-                                    onUpdateConfig { it.copy(cpuThreads = v.roundToInt().coerceAtLeast(1)) }
-                                },
-                                valueRange = 1f..capabilities.cpuCores.coerceAtLeast(2).toFloat(),
-                                steps = (capabilities.cpuCores - 2).coerceAtLeast(0),
-                                colors = cleanSliderColors(),
-                                modifier = Modifier.testTag("cpu_threads_slider")
-                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TargetFpsMode.entries.forEach { mode ->
+                                    TactileOptionPill(
+                                        label = mode.label,
+                                        selected = config.targetFpsMode == mode,
+                                        onClick = { onUpdateConfig { it.copy(targetFpsMode = mode) } },
+                                        tag = "target_fps_${mode.name.lowercase()}"
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // 4. Target Frame Rate Pacing
+            // 5. Cadence: motion smoothness (profiles and shutter live above / in Advanced Tuning)
             item {
                 LabSection(
-                    kicker = "FRAME PACING",
-                    title = stringResource(R.string.label_target_fps)
-                ) {
-                    FlowRow(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TargetFpsMode.entries.forEach { mode ->
-                            TactileOptionPill(
-                                label = mode.label,
-                                selected = config.targetFpsMode == mode,
-                                onClick = { onUpdateConfig { it.copy(targetFpsMode = mode) } },
-                                tag = "target_fps_${mode.name.lowercase()}"
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 5. Motion Profile, Smoothness & 180° Film Shutter
-            item {
-                LabSection(
-                    kicker = "CADENCE & SHUTTER",
-                    title = stringResource(R.string.label_interpolation_profile)
+                    kicker = "CADENCE",
+                    title = stringResource(R.string.label_motion_smoothness)
                 ) {
                     Column {
-                        SvpProfile.entries.forEachIndexed { index, profile ->
-                            SelectableOptionRow(
-                                title = profile.label,
-                                subtitle = profile.description,
-                                badge = profile.badge,
-                                selected = config.svpProfile == profile,
-                                onClick = {
-                                    onUpdateConfig {
-                                        it.copy(
-                                            svpProfile = profile,
-                                            artifactMasking = profile.defaultMasking,
-                                            vectorGrid = profile.defaultGrid,
-                                            motionSmoothness = profile.defaultSmoothness,
-                                            filmShutterBlend = profile.defaultFilmShutterBlend
-                                        )
-                                    }
-                                },
-                                tag = "svp_profile_${profile.name.lowercase()}"
-                            )
-                            if (index < SvpProfile.entries.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                    modifier = Modifier.padding(horizontal = 16.dp)
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                         val smoothnessPct = (config.motionSmoothness * 100).roundToInt()
                         val smoothnessHint = when {
                             smoothnessPct <= 15 -> "Native Cadence"
@@ -377,151 +417,22 @@ fun EngineLabScreen(
                                 modifier = Modifier.testTag("motion_smoothness_slider")
                             )
                         }
-
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-
-                        LabToggleRow(
-                            title = stringResource(R.string.label_film_shutter_blend),
-                            subtitle = stringResource(R.string.subtitle_film_shutter_blend),
-                            checked = config.filmShutterBlend,
-                            onCheckedChange = { checked ->
-                                onUpdateConfig { it.copy(filmShutterBlend = checked) }
-                            },
-                            tag = "toggle_film_shutter_blend"
-                        )
                     }
                 }
             }
 
-            // 6. Optical Flow Precision & Masking
+            // 6. Low-level tuning, folded away by default
             item {
-                LabSection(
-                    kicker = "OPTICAL PRECISION",
-                    title = "Vector Grid & Artifact Masking"
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.label_vector_grid),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                MotionVectorGrid.entries.forEach { grid ->
-                                    TactileOptionPill(
-                                        label = grid.label,
-                                        selected = config.vectorGrid == grid,
-                                        onClick = { onUpdateConfig { it.copy(vectorGrid = grid) } },
-                                        tag = "grid_${grid.name.lowercase()}"
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = stringResource(R.string.label_artifact_masking),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ArtifactMasking.entries.forEach { mask ->
-                                    TactileOptionPill(
-                                        label = mask.label,
-                                        selected = config.artifactMasking == mask,
-                                        onClick = { onUpdateConfig { it.copy(artifactMasking = mask) } },
-                                        tag = "mask_${mask.name.lowercase()}"
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.label_scene_sensitivity),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${(config.sceneChangeThreshold * 100).roundToInt()}% SAD",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = config.sceneChangeThreshold,
-                                onValueChange = { v -> onUpdateConfig { it.copy(sceneChangeThreshold = v) } },
-                                valueRange = 0.12f..0.60f,
-                                colors = cleanSliderColors(),
-                                modifier = Modifier.testTag("scene_threshold_slider")
-                            )
-                        }
-                    }
-                }
+                AdvancedTuningLabCard(
+                    expanded = advancedExpanded,
+                    onToggle = { advancedExpanded = !advancedExpanded },
+                    config = config,
+                    capabilities = capabilities,
+                    onUpdateConfig = onUpdateConfig
+                )
             }
 
-            // 7. Diagnostic Overlays
-            item {
-                LabSection(
-                    kicker = "DIAGNOSTICS",
-                    title = "Inspection Overlays"
-                ) {
-                    Column {
-                        LabToggleRow(
-                            title = stringResource(R.string.label_split_compare),
-                            subtitle = "Compare native source FPS on left against interpolated output on right",
-                            checked = config.splitScreenCompare,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(splitScreenCompare = checked) } },
-                            tag = "toggle_split_compare"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LabToggleRow(
-                            title = stringResource(R.string.label_vector_overlay),
-                            subtitle = "Overlay live optical flow vectors and occlusion zones over playback",
-                            checked = config.showMotionVectors,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(showMotionVectors = checked) } },
-                            tag = "toggle_vector_overlay"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        LabToggleRow(
-                            title = stringResource(R.string.label_telemetry_hud),
-                            subtitle = "Display live Source→Output FPS, compute time, and active engine pill",
-                            checked = config.showTelemetryHud,
-                            onCheckedChange = { checked -> onUpdateConfig { it.copy(showTelemetryHud = checked) } },
-                            tag = "toggle_telemetry_hud"
-                        )
-                    }
-                }
-            }
-
-            // 8. Playback Continuity (Background Audio & Auto-Play Queue)
+            // 7. Playback Continuity (Background Audio & Auto-Play Queue)
             item {
                 LabSection(
                     kicker = "PLAYBACK & CONTINUITY",
@@ -555,6 +466,220 @@ fun EngineLabScreen(
             }
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
+        }
+    }
+}
+
+/**
+ * Collapsible low-level panel: vector grid, artifact masking, scene-cut threshold, shutter blend,
+ * CPU worker threads and the diagnostic overlays. Kept out of the default view so the lab screen
+ * reads as three everyday controls instead of a wall of sliders.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdvancedTuningLabCard(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    config: SvpConfig,
+    capabilities: GpuCapabilities,
+    onUpdateConfig: ((SvpConfig) -> SvpConfig) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+                    .testTag("lab_advanced_tuning_header"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.label_advanced_tuning),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.label_advanced_tuning_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.label_vector_grid),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MotionVectorGrid.entries.forEach { grid ->
+                                TactileOptionPill(
+                                    label = grid.label,
+                                    selected = config.vectorGrid == grid,
+                                    onClick = { onUpdateConfig { it.copy(vectorGrid = grid) } },
+                                    tag = "grid_${grid.name.lowercase()}"
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.label_artifact_masking),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ArtifactMasking.entries.forEach { mask ->
+                                TactileOptionPill(
+                                    label = mask.label,
+                                    selected = config.artifactMasking == mask,
+                                    onClick = { onUpdateConfig { it.copy(artifactMasking = mask) } },
+                                    tag = "mask_${mask.name.lowercase()}"
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.label_scene_sensitivity),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${(config.sceneChangeThreshold * 100).roundToInt()}% SAD",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = config.sceneChangeThreshold,
+                            onValueChange = { v -> onUpdateConfig { it.copy(sceneChangeThreshold = v) } },
+                            valueRange = 0.12f..0.60f,
+                            colors = cleanSliderColors(),
+                            modifier = Modifier.testTag("scene_threshold_slider")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "CPU Optical Flow Worker Threads",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${config.cpuThreads} / ${capabilities.cpuCores} CORES",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = config.cpuThreads.toFloat(),
+                            onValueChange = { v ->
+                                onUpdateConfig { it.copy(cpuThreads = v.roundToInt().coerceAtLeast(1)) }
+                            },
+                            valueRange = 1f..capabilities.cpuCores.coerceAtLeast(2).toFloat(),
+                            steps = (capabilities.cpuCores - 2).coerceAtLeast(0),
+                            colors = cleanSliderColors(),
+                            modifier = Modifier.testTag("cpu_threads_slider")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    LabToggleRow(
+                        title = stringResource(R.string.label_film_shutter_blend),
+                        subtitle = stringResource(R.string.subtitle_film_shutter_blend),
+                        checked = config.filmShutterBlend,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(filmShutterBlend = checked) }
+                        },
+                        tag = "toggle_film_shutter_blend"
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    LabToggleRow(
+                        title = stringResource(R.string.label_split_compare),
+                        subtitle = "Compare native source FPS on left against interpolated output on right",
+                        checked = config.splitScreenCompare,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(splitScreenCompare = checked) }
+                        },
+                        tag = "toggle_split_compare"
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    LabToggleRow(
+                        title = stringResource(R.string.label_vector_overlay),
+                        subtitle = "Overlay live optical flow vectors and occlusion zones over playback",
+                        checked = config.showMotionVectors,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(showMotionVectors = checked) }
+                        },
+                        tag = "toggle_vector_overlay"
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    LabToggleRow(
+                        title = stringResource(R.string.label_telemetry_hud),
+                        subtitle = "Display live Source→Output FPS, compute time and the engine pill",
+                        checked = config.showTelemetryHud,
+                        onCheckedChange = { checked ->
+                            onUpdateConfig { it.copy(showTelemetryHud = checked) }
+                        },
+                        tag = "toggle_telemetry_hud"
+                    )
+                }
+            }
         }
     }
 }

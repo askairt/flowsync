@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -117,7 +118,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -143,6 +149,8 @@ import com.example.ui.theme.CinemaOverlayGlass
 import com.example.ui.theme.CinemaOverlayInk
 import com.example.ui.theme.CinemaOverlayMuted
 import com.example.ui.theme.CinemaOverlayPill
+import com.example.ui.theme.CinemaAmberAccent
+import com.example.ui.theme.CinemaCyanAccent
 import com.example.ui.theme.CinemaSignalAccent
 import com.example.ui.theme.CinemaStageBlack
 import com.example.ui.theme.ForestSage
@@ -285,6 +293,7 @@ fun PlayerScreen(
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
+    val haptics = LocalHapticFeedback.current
     var controlsVisible by remember { mutableStateOf(true) }
     var activePanel by remember { mutableStateOf<PlayerPanel?>(null) }
     var showUnlockButton by remember { mutableStateOf(false) }
@@ -588,7 +597,7 @@ fun PlayerScreen(
                         Surface(
                             color = CinemaOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
                         ) {
                             Text(
                                 text = "NATIVE ${telemetry.sourceFps.toInt()} FPS",
@@ -600,7 +609,7 @@ fun PlayerScreen(
                         Surface(
                             color = CinemaOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.6f))
+                            border = BorderStroke(1.dp, CinemaCyanAccent.copy(alpha = 0.6f))
                         ) {
                             val flowBadgeFps = if (telemetry.outputFps >= 1f) {
                                 telemetry.outputFps.toInt()
@@ -682,7 +691,7 @@ fun PlayerScreen(
                             },
                             color = CinemaOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+                            border = BorderStroke(1.dp, CinemaCyanAccent.copy(alpha = 0.55f)),
                             modifier = Modifier.testTag("resumed_from_pill")
                         ) {
                             Row(
@@ -693,7 +702,7 @@ fun PlayerScreen(
                                 Icon(
                                     imageVector = Icons.Filled.History,
                                     contentDescription = null,
-                                    tint = CinemaSignalAccent,
+                                    tint = CinemaCyanAccent,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
@@ -713,7 +722,7 @@ fun PlayerScreen(
                         onClick = onResetZoomPan,
                         color = CinemaOverlayGlass,
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(top = if (effectiveControlsVisible) 50.dp else 10.dp, start = 10.dp)
@@ -727,7 +736,7 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.Filled.ZoomOutMap,
                                 contentDescription = null,
-                                tint = CinemaSignalAccent,
+                                tint = CinemaCyanAccent,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
@@ -748,7 +757,8 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(
-                                top = if (effectiveControlsVisible) 50.dp else 10.dp,
+                                // Sit clear of the top bar row so the pill never crowds the ⋮ button.
+                                top = if (effectiveControlsVisible) 56.dp else 10.dp,
                                 end = if (useLandscapeSidebar && activePanel != null) {
                                     PLAYER_SIDEBAR_WIDTH + 10.dp
                                 } else {
@@ -846,7 +856,7 @@ fun PlayerScreen(
                     Surface(
                         color = CinemaOverlayGlass,
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                         modifier = Modifier.testTag("controls_locked_badge")
                     ) {
                         Row(
@@ -857,7 +867,7 @@ fun PlayerScreen(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = null,
-                                tint = CinemaSignalAccent,
+                                tint = CinemaAmberAccent,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
@@ -1113,11 +1123,12 @@ fun PlayerScreen(
                 Surface(
                     onClick = {
                         showUnlockButton = false
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         onToggleControlsLock()
                     },
                     color = CinemaOverlayGlass,
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, CinemaAmberAccent.copy(alpha = 0.55f)),
                     modifier = Modifier.testTag("unlock_controls_button")
                 ) {
                     Row(
@@ -1128,7 +1139,7 @@ fun PlayerScreen(
                         Icon(
                             imageVector = Icons.Filled.LockOpen,
                             contentDescription = null,
-                            tint = CinemaSignalAccent,
+                            tint = CinemaAmberAccent,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -1261,48 +1272,54 @@ private fun LiveTelemetryBadge(
 ) {
     val isOff = config.targetFpsMode == TargetFpsMode.OFF
 
+    val fpsText = if (isOff) {
+        "NATIVE ${String.format(Locale.US, "%.0f", telemetry.sourceFps)} FPS"
+    } else {
+        "${String.format(Locale.US, "%.0f", telemetry.sourceFps)}→${String.format(Locale.US, "%.0f", telemetry.outputFps)} FPS"
+    }
+
+    // One calm line: engine · cadence · cost. A single Text keeps the pill narrow enough to sit in
+    // the corner without competing with the picture.
     Surface(
         color = CinemaOverlayGlass,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
         modifier = modifier.testTag("live_telemetry_hud")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(6.dp)
+                    .size(5.dp)
                     .clip(CircleShape)
                     .background(
                         when {
-                            telemetry.sceneCutActive -> CinemaSignalAccent
+                            telemetry.sceneCutActive -> CinemaAmberAccent
                             isOff -> CinemaOverlayMuted
-                            else -> ForestSage
+                            else -> CinemaCyanAccent
                         }
                     )
             )
             Text(
-                text = if (isOff) {
-                    "NATIVE ${String.format(Locale.US, "%.0f", telemetry.sourceFps)} FPS"
-                } else {
-                    "${String.format(Locale.US, "%.0f", telemetry.sourceFps)}→${String.format(Locale.US, "%.0f", telemetry.outputFps)} FPS"
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = CinemaOverlayMuted)) {
+                        append(telemetry.activeBackendLabel)
+                    }
+                    append("  ")
+                    withStyle(SpanStyle(color = CinemaOverlayInk)) { append(fpsText) }
+                    append("  ")
+                    withStyle(SpanStyle(color = CinemaOverlayMuted)) {
+                        append(String.format(Locale.US, "%.1fms", telemetry.flowComputeMs))
+                    }
                 },
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = CinemaOverlayInk
-            )
-            Text(
-                text = telemetry.activeBackendLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = CinemaOverlayMuted
-            )
-            Text(
-                text = String.format(Locale.US, "%.1fms", telemetry.flowComputeMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = CinemaOverlayMuted
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -1346,6 +1363,10 @@ private fun PlayerControlsOverlay(
     var showLoopMenu by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableFloatStateOf(0f) }
+    // Secondary transport actions stay folded away so the HUD reads as back · title · picture.
+    var showActionStrip by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
+    val wideLayout = LocalConfiguration.current.screenWidthDp >= 600
 
     val durationMs = uiState.durationMs.coerceAtLeast(1L)
     val displayPosMs = if (isScrubbing) scrubPositionMs.toLong() else uiState.positionMs
@@ -1357,10 +1378,10 @@ private fun PlayerControlsOverlay(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xBD0A0B0D),
-                        Color(0x280A0B0D),
-                        Color(0x280A0B0D),
-                        Color(0xD60A0B0D)
+                        Color.Black.copy(alpha = 0.62f),
+                        Color.Black.copy(alpha = 0.10f),
+                        Color.Black.copy(alpha = 0.10f),
+                        Color.Black.copy(alpha = 0.78f)
                     )
                 )
             )
@@ -1395,8 +1416,13 @@ private fun PlayerControlsOverlay(
                 )
                 Text(
                     text = buildString {
-                        append(media.author)
-                        append(" · ")
+                        // "HLS · HLS" reads like a bug; only add the badge when it says something new.
+                        if (media.author.isNotBlank() &&
+                            !media.author.equals(media.sourceType.badge, ignoreCase = true)
+                        ) {
+                            append(media.author)
+                            append(" · ")
+                        }
                         append(media.sourceType.badge)
                         if (uiState.isVerticalVideo) {
                             append(" · Vertical")
@@ -1409,6 +1435,34 @@ private fun PlayerControlsOverlay(
                 )
             }
 
+            IconButton(
+                onClick = { showActionStrip = !showActionStrip },
+                modifier = Modifier.testTag("player_more_menu_button")
+            ) {
+                Icon(
+                    imageVector = if (showActionStrip) Icons.Filled.Close else Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.cd_more_actions),
+                    tint = if (showActionStrip) CinemaCyanAccent else CinemaOverlayInk
+                )
+            }
+        }
+
+        // Secondary actions (quality, audio, subtitles, queue, PiP) revealed on demand so the
+        // default top bar stays calm. Tapping the chevron again folds them away.
+        AnimatedVisibility(
+            visible = showActionStrip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 46.dp, end = 8.dp)
+        ) {
+            Surface(
+                color = CinemaOverlayGlass,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
             // Quality Picker
             if (media.availableQualities.size > 1) {
                 Box {
@@ -1416,7 +1470,7 @@ private fun PlayerControlsOverlay(
                         onClick = { showQualityMenu = true },
                         color = CinemaOverlayPill,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                         modifier = Modifier.testTag("quality_selector_button")
                     ) {
                         Row(
@@ -1467,7 +1521,7 @@ private fun PlayerControlsOverlay(
                     Icon(
                         imageVector = Icons.Filled.Audiotrack,
                         contentDescription = stringResource(R.string.cd_audio_tracks),
-                        tint = if (hasMultiAudio) CinemaSignalAccent else CinemaOverlayInk
+                        tint = if (hasMultiAudio) CinemaCyanAccent else CinemaOverlayInk
                     )
                 }
                 DropdownMenu(
@@ -1549,7 +1603,7 @@ private fun PlayerControlsOverlay(
                     Icon(
                         imageVector = if (subtitlesActive) Icons.Filled.Subtitles else Icons.Outlined.Subtitles,
                         contentDescription = stringResource(R.string.cd_subtitles),
-                        tint = if (subtitlesActive) CinemaSignalAccent else CinemaOverlayInk
+                        tint = if (subtitlesActive) CinemaCyanAccent else CinemaOverlayInk
                     )
                 }
                 DropdownMenu(
@@ -1689,7 +1743,7 @@ private fun PlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                     contentDescription = stringResource(R.string.cd_open_queue),
-                    tint = if (uiState.upNextQueue.isNotEmpty()) CinemaSignalAccent else CinemaOverlayInk
+                    tint = if (uiState.upNextQueue.isNotEmpty()) CinemaCyanAccent else CinemaOverlayInk
                 )
             }
 
@@ -1705,16 +1759,7 @@ private fun PlayerControlsOverlay(
                 )
             }
 
-            // Quick Calibration Sheet button
-            IconButton(
-                onClick = onOpenSvpSheet,
-                modifier = Modifier.testTag("player_svp_settings_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Tune,
-                    contentDescription = stringResource(R.string.cd_open_svp_settings),
-                    tint = if (!uiState.svpConfig.pictureTuning.isNeutral) CinemaSignalAccent else CinemaOverlayInk
-                )
+                }
             }
         }
 
@@ -1831,7 +1876,7 @@ private fun PlayerControlsOverlay(
                 valueRange = 0f..durationMs.toFloat(),
                 colors = SliderDefaults.colors(
                     thumbColor = CinemaOverlayInk,
-                    activeTrackColor = CinemaSignalAccent,
+                    activeTrackColor = CinemaCyanAccent,
                     inactiveTrackColor = Color.White.copy(alpha = 0.25f)
                 ),
                 modifier = Modifier
@@ -1871,9 +1916,9 @@ private fun PlayerControlsOverlay(
                             border = BorderStroke(
                                 1.dp,
                                 if (loopActive) {
-                                    CinemaSignalAccent.copy(alpha = 0.7f)
+                                    CinemaCyanAccent.copy(alpha = 0.7f)
                                 } else {
-                                    Color.White.copy(alpha = 0.16f)
+                                    Color.White.copy(alpha = 0.10f)
                                 }
                             ),
                             modifier = Modifier.testTag("toggle_loop_button")
@@ -1890,7 +1935,7 @@ private fun PlayerControlsOverlay(
                                         Icons.Filled.Repeat
                                     },
                                     contentDescription = stringResource(R.string.cd_toggle_loop_mode),
-                                    tint = if (loopActive) CinemaSignalAccent else CinemaOverlayInk,
+                                    tint = if (loopActive) CinemaCyanAccent else CinemaOverlayInk,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
@@ -1941,6 +1986,7 @@ private fun PlayerControlsOverlay(
                                 },
                                 onClick = {
                                     showLoopMenu = false
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onMarkAbLoopStart()
                                 },
                                 modifier = Modifier.testTag("loop_set_a_button")
@@ -1956,6 +2002,7 @@ private fun PlayerControlsOverlay(
                                 },
                                 onClick = {
                                     showLoopMenu = false
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onMarkAbLoopEnd()
                                 },
                                 modifier = Modifier.testTag("loop_set_b_button")
@@ -1973,13 +2020,15 @@ private fun PlayerControlsOverlay(
                         }
                     }
 
+                    // Aspect + speed are secondary readouts: only shown when the bar has room.
+                    if (wideLayout) {
                     // Fullscreen Display Aspect Mode
                     Box {
                         Surface(
                             onClick = { showScaleMenu = true },
                             color = CinemaOverlayPill,
                             shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                             modifier = Modifier.testTag("scale_mode_button")
                         ) {
                             Row(
@@ -2036,7 +2085,7 @@ private fun PlayerControlsOverlay(
                             onClick = { showSpeedMenu = true },
                             color = CinemaOverlayPill,
                             shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                             modifier = Modifier.testTag("playback_speed_button")
                         ) {
                             Text(
@@ -2062,17 +2111,34 @@ private fun PlayerControlsOverlay(
                         }
                     }
 
+                    }
+
                     if (uiState.isFullscreen) {
                         IconButton(
-                            onClick = onToggleControlsLock,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleControlsLock()
+                            },
                             modifier = Modifier.testTag("toggle_lock_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = stringResource(R.string.cd_lock_controls),
-                                tint = CinemaOverlayInk
+                                tint = if (uiState.isControlsLocked) CinemaAmberAccent else CinemaOverlayInk
                             )
                         }
+                    }
+
+                    // Settings / sidebar entry point (same panel the top bar used to duplicate)
+                    IconButton(
+                        onClick = onOpenSvpSheet,
+                        modifier = Modifier.testTag("player_svp_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = stringResource(R.string.cd_open_svp_settings),
+                            tint = if (!uiState.svpConfig.pictureTuning.isNeutral) CinemaCyanAccent else CinemaOverlayInk
+                        )
                     }
 
                     IconButton(
@@ -2101,7 +2167,7 @@ private fun AbLoopBadge(
     Surface(
         color = CinemaOverlayGlass,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, CinemaSignalAccent.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, CinemaCyanAccent.copy(alpha = 0.55f)),
         modifier = modifier.testTag("ab_loop_badge")
     ) {
         Row(
@@ -2112,7 +2178,7 @@ private fun AbLoopBadge(
             Icon(
                 imageVector = Icons.Filled.Repeat,
                 contentDescription = null,
-                tint = CinemaSignalAccent,
+                tint = CinemaCyanAccent,
                 modifier = Modifier.size(13.dp)
             )
             Text(
@@ -2144,7 +2210,7 @@ private fun DoubleTapSeekPill(
     Surface(
         color = CinemaOverlayGlass,
         shape = RoundedCornerShape(50),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
         modifier = modifier.testTag("double_tap_seek_feedback")
     ) {
         Row(
@@ -2198,7 +2264,7 @@ private fun GestureLevelHud(
     Surface(
         color = CinemaOverlayGlass,
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
         modifier = modifier.testTag("gesture_volume_brightness_hud")
     ) {
         Column(
@@ -2227,7 +2293,7 @@ private fun GestureLevelHud(
             }
             LinearProgressIndicator(
                 progress = { clamped },
-                color = CinemaSignalAccent,
+                color = CinemaCyanAccent,
                 trackColor = Color.White.copy(alpha = 0.22f),
                 modifier = Modifier
                     .fillMaxWidth()

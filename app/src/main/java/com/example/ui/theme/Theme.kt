@@ -10,10 +10,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private val FlowSyncCleanRoomColorScheme = lightColorScheme(
-    primary = SignalVermilion,
+    primary = ElectricCyan,
     onPrimary = Color.White,
-    primaryContainer = SignalVermilionTint,
-    onPrimaryContainer = SignalVermilionInk,
+    primaryContainer = ElectricCyanTint,
+    onPrimaryContainer = ElectricCyanDeep,
     secondary = PrecisionSlate,
     onSecondary = Color.White,
     secondaryContainer = PrecisionSlateTint,
@@ -42,10 +42,10 @@ private val FlowSyncCleanRoomColorScheme = lightColorScheme(
 )
 
 private val FlowSyncMatteDarkColorScheme = darkColorScheme(
-    primary = CinemaSignalAccent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF471E12),
-    onPrimaryContainer = Color(0xFFFFD8CC),
+    primary = CinemaCyanAccent,
+    onPrimary = Color(0xFF04262B),
+    primaryContainer = Color(0xFF0F4750),
+    onPrimaryContainer = Color(0xFFCDF3F8),
     secondary = Color(0xFFB4BFC9),
     onSecondary = Color(0xFF182026),
     secondaryContainer = Color(0xFF262D34),
@@ -73,12 +73,14 @@ private val FlowSyncMatteDarkColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFD6D1)
 )
 
+// Standardised radius scale: 16.dp cards, 12.dp buttons/chips, 6.dp small badges,
+// full pill shapes for status chips and toggles.
 val FlowSyncShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 val LocalFlowSyncDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { false }

@@ -33,6 +33,17 @@
     <string name="cd_seek_forward">Forward 10 seconds</string>
     <string name="cd_toggle_fullscreen">Toggle fullscreen orientation</string>
     <string name="cd_open_svp_settings">Open SVP interpolation settings</string>
+    <string name="cd_more_actions">More player actions</string>
+    <string name="label_show_telemetry_hud">Show Telemetry HUD</string>
+    <string name="subtitle_show_telemetry_hud">Compact single-line engine readout over the picture</string>
+    <string name="label_advanced_tuning">Advanced Tuning</string>
+    <string name="label_advanced_tuning_hint">Motion grid, masking, scene cut, threads and diagnostics</string>
+    <string name="label_interpolation_switch">Interpolation</string>
+    <string name="label_interpolation_on">On</string>
+    <string name="label_interpolation_off">Off</string>
+    <string name="btn_local_short">Local</string>
+    <string name="launcher_format_hint">YT · HLS · MP4</string>
+    <string name="empty_recent_hint">Anything you open lands here</string>
     <string name="cd_back">Navigate back</string>
     <string name="cd_clear_url">Clear URL input</string>
     <string name="cd_delete_history">Remove from recent history</string>
