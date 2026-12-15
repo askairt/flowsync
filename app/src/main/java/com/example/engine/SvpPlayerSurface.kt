@@ -27,6 +27,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.util.Log
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.SvpConfig
@@ -35,6 +36,8 @@ import com.example.data.VideoScaleMode
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+
+private const val PACER_TAG = "FlowSyncPacer"
 
 private enum class SurfaceDragMode {
     NONE,
@@ -56,6 +59,7 @@ fun SvpPlayerSurface(
     videoWidth: Int,
     videoHeight: Int,
     sourceFrameRate: Float = 0f,
+    thermalTier: ThermalThrottleTier = ThermalThrottleTier.NONE,
     isPlaying: Boolean,
     streamResetToken: Int,
     displayRefreshRates: List<Float>,
@@ -97,6 +101,9 @@ fun SvpPlayerSurface(
     val latestSplitDividerChanged = rememberUpdatedState(onSplitDividerChanged)
     val latestZoomPanChanged = rememberUpdatedState(onZoomPanChanged)
     val glViewRef = remember { AtomicReference<GLSurfaceView?>(null) }
+    // Lets any state change (play, seek, config, zoom, new decoded frame) re-arm the vsync pacer
+    // after it parked itself while paused.
+    val pacerWakeRef = remember { AtomicReference<() -> Unit>({}) }
 
     val renderer = remember {
         SvpGlRenderer(
@@ -110,6 +117,7 @@ fun SvpPlayerSurface(
                 // Immediately render when a decoded frame arrives while paused or in Native (OFF) mode
                 val cfg = latestConfig.value
                 if (!latestPlaying.value || cfg.targetFpsMode == TargetFpsMode.OFF) {
+                    pacerWakeRef.get().invoke()
                     glViewRef.get()?.requestRender()
                 }
             }
@@ -138,6 +146,9 @@ fun SvpPlayerSurface(
         FlowSyncGLSurfaceView(
             context = context,
             onSurfaceGeometryChanged = { surface ->
+                // A resize needs a couple of fresh buffers; wake the pacer in case it is parked
+                // after a pause, otherwise SurfaceSyncGroup would stall waiting for them.
+                pacerWakeRef.get().invoke()
                 // Defer setFrameRate out of SurfaceView's surfaceChanged critical section
                 // so it never competes with an open SurfaceSyncGroup transaction.
                 glViewRef.get()?.post {
@@ -166,6 +177,7 @@ fun SvpPlayerSurface(
 
     LaunchedEffect(config) {
         renderer.updateConfig(config)
+        pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }
 
@@ -181,16 +193,25 @@ fun SvpPlayerSurface(
 
     LaunchedEffect(scaleMode, manualZoom, panOffsetX, panOffsetY) {
         renderer.updateViewportTransform(scaleMode, manualZoom, panOffsetX, panOffsetY)
+        pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }
 
     LaunchedEffect(isPlaying) {
         renderer.updatePlayingState(isPlaying)
+        pacerWakeRef.get().invoke()
+        glSurfaceView.requestRender()
+    }
+
+    LaunchedEffect(thermalTier) {
+        renderer.setThermalTier(thermalTier)
+        pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }
 
     LaunchedEffect(streamResetToken) {
         renderer.notifyStreamReset()
+        pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }
 
@@ -201,6 +222,10 @@ fun SvpPlayerSurface(
         var nextRenderDeadlineNs = 0L
         var lastVsyncNs = 0L
         var estimatedVsyncIntervalNs = (1_000_000_000.0 / maxDisplayHz.coerceAtLeast(60f)).toLong()
+
+        // When true the pacer has parked itself: playback is paused and there is nothing left to
+        // present, so we stop posting frame callbacks and let the GPU/SurfaceFlinger idle at 0%.
+        var parked = false
 
         val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
@@ -231,6 +256,12 @@ fun SvpPlayerSurface(
                     nextRenderDeadlineNs = 0L
                     if (renderer.hasPendingDecodedFrame()) {
                         glSurfaceView.requestRender()
+                    } else {
+                        // Nothing left to show: the last presented frame is already on screen, so
+                        // stop the vsync loop entirely instead of ticking 120 times a second.
+                        parked = true
+                        Log.d(PACER_TAG, "pacer parked: paused with nothing to present")
+                        return
                     }
                 } else if (cfg.targetFpsMode == TargetFpsMode.OFF) {
                     // Native cadence: render strictly when a fresh decoded frame arrives
@@ -263,6 +294,16 @@ fun SvpPlayerSurface(
             }
         }
 
+        // Re-arm hook for every state change that must produce a frame (play, seek, config, resize).
+        pacerWakeRef.set({
+            if (active && parked) {
+                parked = false
+                nextRenderDeadlineNs = 0L
+                Log.d(PACER_TAG, "pacer resumed")
+                choreographer.postFrameCallback(frameCallback)
+            }
+        })
+
         choreographer.postFrameCallback(frameCallback)
 
         // Use ON_START / ON_STOP instead of ON_RESUME / ON_PAUSE so Picture-in-Picture
@@ -272,6 +313,7 @@ fun SvpPlayerSurface(
             when (event) {
                 Lifecycle.Event.ON_START -> {
                     active = true
+                    parked = false
                     nextRenderDeadlineNs = 0L
                     glSurfaceView.onResume()
                     choreographer.removeFrameCallback(frameCallback)
@@ -293,6 +335,8 @@ fun SvpPlayerSurface(
 
         onDispose {
             active = false
+            parked = false
+            pacerWakeRef.set({})
             choreographer.removeFrameCallback(frameCallback)
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { glSurfaceView.onPause() }

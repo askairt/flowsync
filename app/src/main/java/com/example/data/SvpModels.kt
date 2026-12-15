@@ -53,7 +53,7 @@ enum class ComputeBackend(val label: String, val shortLabel: String, val descrip
     GPU_GLES3_ADRENO(
         "GPU (Dense Block Matching)",
         "GPU",
-        "Runs a single-level dense diamond-search block matcher at 160×90 (±16 px, parabolic sub-pixel) with a 3×3 median/divergence pass and a frame-level scene-cut probe, storing RGBA8 flow."
+        "Runs a 2-level coarse-to-fine dense diamond-search block matcher: an 80×45 wide search seeds a 160×90 local refinement (±16 px total, parabolic sub-pixel), each level with a 3×3 median/divergence pass plus a frame-level scene-cut probe, storing half-float flow."
     ),
     CPU_MULTICORE(
         "CPU (Multi-Core)",

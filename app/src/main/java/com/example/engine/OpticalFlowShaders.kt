@@ -4,13 +4,15 @@ package com.example.engine
  * OpenGL ES shaders for FlowSync's SVP-style MCFI pipeline.
  *
  * Tuned for Qualcomm Adreno & ARM Mali GPUs:
- * - Single-level dense block matching at 160x90 (LDSP/SDSP diamond search, ±16 px radius) with
- *   parabolic sub-pixel refinement; the radius covers up to 10% of frame width per frame, and
- *   vectors that need more are flagged low-confidence instead of being truncated.
+ * - 2-level coarse-to-fine dense block matching: an 80x45 wide LDSP/SDSP search (radius ±8 coarse
+ *   px) seeds a 160x90 local refinement with two-stage parabolic sub-pixel fitting; the combined
+ *   radius covers up to 10% of frame width per frame, and vectors that need more are flagged
+ *   low-confidence instead of being truncated.
  * - Uses `highp` FP32 for all UV coordinates and motion vectors to eliminate slow-pan stepping,
  *   paired with `mediump` FP16 for pixel color & luma taps (2x ALU speed on Adreno).
- * - Computes true Bidirectional Flow (Forward prev->curr AND Backward curr->prev) and performs
- *   forward-backward consistency checking for SVP-style Single-Sided Occlusion Fill.
+ * - Deliberately single-direction (no bidirectional fusion): the earlier forward+backward pyramid
+ *   fusion shredded warps on real Mali/Adreno devices. Occlusion confidence comes from the median
+ *   pass' divergence signal instead.
  * - Supports native GLES 3.0 `RGBA16F` half-float flow textures (with seamless `RGBA8` fallback)
  *   via `uFlowBias` / `uFlowScale`.
  */
@@ -230,11 +232,29 @@ object OpticalFlowShaders {
             mediump float warpErr = dot(abs(warpedPrev - warpedCurr), vec3(0.3333));
             mediump float rawErr  = dot(abs(rawPrev - rawCurr), vec3(0.3333));
 
+            // Absolute warped-vs-warped disagreement. At a foreground/background occlusion boundary
+            // (a hand crossing a high-contrast sleeve, a collar edge) one endpoint's warp resolves
+            // to the occluder and the other to the background, so the two warped colours stay far
+            // apart no matter how the temporal blend is weighted. Averaging them is exactly what
+            // paints a smear/tear of the wrong garment there, so gate that case hard towards the
+            // nearest real frame - independent of the user's artifact-mask strength.
+            mediump float occlusionBoundary = smoothstep(0.16, 0.46, warpErr);
+
             // SVP Single-Sided Occlusion Fill (when GPU bidirectional occlusion balance is available):
             // Instead of dropping back to choppy raw frames at object edges, favor whichever warped frame
             // is un-occluded at this exact sub-frame pixel.
             mediump float blendWeight = shapedAlpha;
             mediump float occlusionMask = 0.0;
+
+            // Speed-aware safety: a wrong vector is both more likely and far more visible on fast
+            // motion, and the cheap two-frame fallback blend (rawPrev/rawCurr mix) itself ghosts there.
+            // As motion approaches the search limit, push the fallback toward the NEAREST real frame
+            // and raise the mask floor, trading a little smoothness for a clean edge.
+            mediump float flowMagnitude = clamp(
+                length(mv / max(uMaxFlowUv, vec2(0.0001))), 0.0, 1.4);
+            // Thin fast limbs (hands, arms, sticks) live in the upper part of this ramp; catching them
+            // earlier keeps them on the cleanest real frame instead of a warped tear.
+            mediump float fastMotion = smoothstep(0.12, 0.55, flowMagnitude);
 
             if (uIsBidirGpuFlow > 0.5) {
                 mediump float occBalance = flowSample.a; // 0.0 = favor prev, 0.5 = balanced, 1.0 = favor curr
@@ -267,6 +287,9 @@ object OpticalFlowShaders {
                 if (warpErr < rawErr * 0.78) {
                     occlusionMask *= 0.40;
                 }
+                occlusionMask = max(occlusionMask, fastMotion * 0.55);
+                // Occlusion boundaries are the one place a partially-blended pixel is always wrong.
+                occlusionMask = max(occlusionMask, occlusionBoundary * 0.95);
             }
 
             // Hard, flow-agnostic safety gate: when warping the two interval endpoints produces
@@ -281,7 +304,14 @@ object OpticalFlowShaders {
             mediump vec3 mcfiColor = mix(warpedPrev, warpedCurr, blendWeight);
             mediump vec3 fallbackBlend = mix(rawPrev, rawCurr, shapedAlpha);
             mediump vec3 fallbackNearest = (shapedAlpha < 0.5) ? rawPrev : rawCurr;
-            mediump vec3 artifactSafe = mix(fallbackBlend, fallbackNearest, 0.45 * uArtifactMaskStrength);
+            mediump vec3 artifactSafe = mix(
+                fallbackBlend,
+                fallbackNearest,
+                max(
+                    max(0.45 * uArtifactMaskStrength, fastMotion * 0.85),
+                    occlusionBoundary * 0.90
+                )
+            );
 
             mediump vec3 finalColor = mix(mcfiColor, artifactSafe, occlusionMask);
 
@@ -418,8 +448,9 @@ object OpticalFlowShaders {
     """
 
     // Pass A: pack the luma of both frames into one RGBA8 texture (R = prev, G = curr).
-    // Single-level block matching (below) is a direct GPU port of CpuMotionEstimator, which is the
-    // motion estimator that has always produced clean results.
+    // Rendering this pass at 80x45 is also the coarse-level downsample (bilinear minification).
+    // The block matcher below is a direct GPU port of CpuMotionEstimator, the estimator that has
+    // always produced clean results; the coarse level only widens its search cheaply.
     const val LUMA_PACK_FS = """
         precision mediump float;
         uniform sampler2D uPrevFrame;
@@ -534,6 +565,136 @@ object OpticalFlowShaders {
             mediump float conf = clamp(1.0 - normErr * 3.5, 0.0, 1.0);
             conf *= (1.0 - clipped);
             // uFlowBias/uFlowScale select the storage format: 0.5/0.5 for RGBA8, 0.0/1.0 for RGBA16F.
+            gl_FragColor = vec4(normMv * uFlowScale + uFlowBias, conf, 0.5);
+        }
+    """
+
+    // Pass B2: fine-level refinement of the coarse block match (true coarse-to-fine, single
+    // direction - no bidirectional fusion, which is what shredded warps on Mali/Adreno).
+    // The coarse level already searched the full radius on the half-resolution grid, so this pass
+    // only walks a tight local diamond seeded by the upsampled coarse vector, then applies the same
+    // two-stage parabolic sub-pixel fit and confidence gate as the coarse pass.
+    const val BLOCK_MATCH_REFINE_FS = """
+        precision highp float;
+        uniform sampler2D uLuma;
+        uniform sampler2D uCoarseFlow;
+        uniform highp vec2 uTexel;
+        uniform highp float uRadius;
+        uniform highp float uStaticBias;
+        uniform highp vec2 uMaxFlowUv;
+        uniform highp float uFlowBias;
+        uniform highp float uFlowScale;
+        uniform highp float uCoarseBias;
+        uniform highp float uCoarseScale;
+        varying highp vec2 vTexCoord;
+
+        mediump float sadAt(highp vec2 uv, highp vec2 offsetPx) {
+            highp vec2 off = offsetPx * uTexel;
+            mediump float e = 0.0;
+            for (int j = 0; j < 4; j++) {
+                for (int i = 0; i < 4; i++) {
+                    highp vec2 o = vec2(float(i) - 1.5, float(j) - 1.5) * uTexel;
+                    highp vec2 t = clamp(uv + off + o, vec2(0.004), vec2(0.996));
+                    e += abs(texture2D(uLuma, uv + o).r - texture2D(uLuma, t).g);
+                }
+            }
+            return e;
+        }
+
+        void tryCand(highp vec2 uv, highp vec2 candPx, inout highp vec2 bestVec, inout mediump float bestErr) {
+            highp vec2 c = clamp(candPx, vec2(-uRadius), vec2(uRadius));
+            mediump float e = sadAt(uv, c);
+            if (e < bestErr) { bestErr = e; bestVec = c; }
+        }
+
+        void main() {
+            highp vec2 uv = vTexCoord;
+
+            // Upsample the coarse median through bilinear sampling, then convert its UV-space vector
+            // back into fine-grid pixels. Both levels store flow in UV, so the physical scale is
+            // unchanged and one decode works for either storage format.
+            highp vec2 coarseRaw = texture2D(uCoarseFlow, uv).rg;
+            highp vec2 coarseVecUv = ((coarseRaw - uCoarseBias) / uCoarseScale) * uMaxFlowUv;
+            highp vec2 seedPx = clamp(coarseVecUv / uTexel, vec2(-uRadius), vec2(uRadius));
+
+            highp vec2 best = seedPx;
+            mediump float bestErr = sadAt(uv, best);
+            // Guarantee the refinement can never do worse than not moving at all.
+            mediump float zeroErr = sadAt(uv, vec2(0.0)) - uStaticBias;
+            if (zeroErr < bestErr) { best = vec2(0.0); bestErr = zeroErr; }
+
+            // Tight Large Diamond Search (radius-2 steps) around the coarse seed.
+            for (int iter = 0; iter < 4; iter++) {
+                highp vec2 c = best;
+                tryCand(uv, c + vec2( 0.0, -2.0), best, bestErr);
+                tryCand(uv, c + vec2( 2.0,  0.0), best, bestErr);
+                tryCand(uv, c + vec2( 1.0, -1.0), best, bestErr);
+                tryCand(uv, c + vec2( 0.0,  2.0), best, bestErr);
+                tryCand(uv, c + vec2(-1.0,  1.0), best, bestErr);
+                tryCand(uv, c + vec2(-2.0,  0.0), best, bestErr);
+                tryCand(uv, c + vec2(-1.0, -1.0), best, bestErr);
+                tryCand(uv, c + vec2( 1.0,  1.0), best, bestErr);
+                if (abs(best.x - c.x) < 0.001 && abs(best.y - c.y) < 0.001) break;
+            }
+
+            // Wrong-basin escape: on fast pans the half-resolution seed can land on a periodic
+            // structure or an occluder, and a local refinement can never leave that basin. If the
+            // seeded result is not clearly better than standing still, redo the wide diamond search
+            // from zero on this pixel only (rare, so the cost is negligible).
+            if (bestErr > zeroErr * 2.2) {
+                best = vec2(0.0);
+                bestErr = zeroErr;
+                for (int iter = 0; iter < 6; iter++) {
+                    highp vec2 c0 = best;
+                    tryCand(uv, c0 + vec2( 0.0, -2.0), best, bestErr);
+                    tryCand(uv, c0 + vec2( 2.0,  0.0), best, bestErr);
+                    tryCand(uv, c0 + vec2( 1.0, -1.0), best, bestErr);
+                    tryCand(uv, c0 + vec2( 0.0,  2.0), best, bestErr);
+                    tryCand(uv, c0 + vec2(-1.0,  1.0), best, bestErr);
+                    tryCand(uv, c0 + vec2(-2.0,  0.0), best, bestErr);
+                    tryCand(uv, c0 + vec2(-1.0, -1.0), best, bestErr);
+                    tryCand(uv, c0 + vec2( 1.0,  1.0), best, bestErr);
+                    if (abs(best.x - c0.x) < 0.001 && abs(best.y - c0.y) < 0.001) break;
+                }
+            }
+
+            highp vec2 c2 = best;
+            tryCand(uv, c2 + vec2( 0.0, -1.0), best, bestErr);
+            tryCand(uv, c2 + vec2( 1.0,  0.0), best, bestErr);
+            tryCand(uv, c2 + vec2( 0.0,  1.0), best, bestErr);
+            tryCand(uv, c2 + vec2(-1.0,  0.0), best, bestErr);
+
+            mediump float sL = sadAt(uv, best + vec2(-1.0, 0.0));
+            mediump float sR = sadAt(uv, best + vec2( 1.0, 0.0));
+            mediump float sU = sadAt(uv, best + vec2(0.0, -1.0));
+            mediump float sD = sadAt(uv, best + vec2(0.0,  1.0));
+            highp vec2 sub = vec2(0.0);
+            mediump float denomX = sL - 2.0 * bestErr + sR;
+            mediump float denomY = sU - 2.0 * bestErr + sD;
+            if (abs(denomX) > 0.0001) sub.x = clamp(0.5 * (sL - sR) / denomX, -0.5, 0.5);
+            if (abs(denomY) > 0.0001) sub.y = clamp(0.5 * (sU - sD) / denomY, -0.5, 0.5);
+            highp vec2 bestSub = best + sub;
+
+            mediump float eC = sadAt(uv, bestSub);
+            mediump float eL = sadAt(uv, bestSub + vec2(-0.5, 0.0));
+            mediump float eR = sadAt(uv, bestSub + vec2( 0.5, 0.0));
+            mediump float eU = sadAt(uv, bestSub + vec2(0.0, -0.5));
+            mediump float eD = sadAt(uv, bestSub + vec2(0.0, 0.5));
+            highp vec2 sub2 = vec2(0.0);
+            mediump float denom2X = eL - 2.0 * eC + eR;
+            mediump float denom2Y = eU - 2.0 * eC + eD;
+            if (abs(denom2X) > 0.0001) sub2.x = clamp(0.5 * (eL - eR) / denom2X, -0.5, 0.5) * 0.5;
+            if (abs(denom2Y) > 0.0001) sub2.y = clamp(0.5 * (eU - eD) / denom2Y, -0.5, 0.5) * 0.5;
+            highp vec2 bestRefined = bestSub + sub2;
+
+            highp vec2 mvUv = bestRefined * uTexel;
+            highp vec2 normRaw = mvUv / max(uMaxFlowUv, vec2(0.0001));
+            mediump vec2 over = step(vec2(1.0), abs(normRaw));
+            mediump float clipped = max(over.x, over.y);
+            highp vec2 normMv = clamp(normRaw, vec2(-1.0), vec2(1.0));
+            mediump float normErr = max(0.0, bestErr) / 16.0;
+            mediump float conf = clamp(1.0 - normErr * 3.5, 0.0, 1.0);
+            conf *= (1.0 - clipped);
             gl_FragColor = vec4(normMv * uFlowScale + uFlowBias, conf, 0.5);
         }
     """

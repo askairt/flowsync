@@ -19,6 +19,7 @@ import com.example.data.VideoScaleMode
 import com.example.engine.CpuMotionEstimator
 import com.example.engine.FlowSyncBenchmark
 import com.example.engine.SvpGlRenderer
+import com.example.engine.ThermalThrottleTier
 import com.example.stream.NewPipeYouTubeExtractor
 import com.example.stream.OnlineSubtitleService
 import com.example.stream.SubtitleTimeShifter
@@ -947,6 +948,80 @@ class FlowSyncCoreUnitTest {
         cadence.clear()
         assertFalse(cadence.hasEstimate)
         assertEquals(0, cadence.sampleCount())
+    }
+
+    @Test
+    fun coarseToFineSearchMathCoversTheSameOpticalRange() {
+        val fineRadius = com.example.engine.SvpGlRenderer.BMR
+        val fineW = com.example.engine.SvpGlRenderer.BMW
+        val fineH = com.example.engine.SvpGlRenderer.BMH
+        val downscale = com.example.engine.SvpGlRenderer.BM_DOWNSCALE
+
+        // Half-resolution grid, so half the radius searches the same physical distance.
+        assertEquals(2, downscale)
+        assertEquals(fineW / 2, com.example.engine.SvpGlRenderer.BM_COARSE_W)
+        assertEquals(fineH / 2, com.example.engine.SvpGlRenderer.BM_COARSE_H)
+
+        val coarseRadius = com.example.engine.SvpGlRenderer.coarseSearchRadiusPx(fineRadius)
+        assertEquals(fineRadius / downscale, coarseRadius, 1e-6f)
+        assertEquals(
+            com.example.engine.SvpGlRenderer.GPU_COARSE_RADIUS,
+            coarseRadius,
+            1e-6f
+        )
+
+        // A coarse displacement of N coarse pixels is N * downscale fine pixels.
+        assertEquals(
+            fineRadius,
+            com.example.engine.SvpGlRenderer.coarseToFinePx(coarseRadius),
+            1e-6f
+        )
+
+        // Both levels must cover exactly the same optical range in UV, which is what lets one
+        // uMaxFlowUv pair serve the coarse pass, the refine pass and the present pass.
+        val fineRangeUv = fineRadius / fineW
+        val coarseRangeUv = coarseRadius / com.example.engine.SvpGlRenderer.BM_COARSE_W
+        assertEquals(fineRangeUv, coarseRangeUv, 1e-6f)
+        assertEquals(fineRangeUv, com.example.engine.SvpGlRenderer.GPU_MAX_FLOW_U, 1e-6f)
+        assertEquals(fineRadius / fineH, com.example.engine.SvpGlRenderer.GPU_MAX_FLOW_V, 1e-6f)
+
+        // The refinement radius must cover the coarse quantization error (half a coarse step)
+        // plus margin, otherwise a correct coarse seed could never be refined to its true vector.
+        val refineRadius = com.example.engine.SvpGlRenderer.fineRefineRadiusPx()
+        assertTrue(refineRadius >= com.example.engine.SvpGlRenderer.coarseToFinePx(0.5f))
+        assertTrue(refineRadius >= 2f)
+        assertTrue(refineRadius < fineRadius)
+
+        // Degenerate / different downscale factors stay well defined (no division by zero).
+        assertEquals(16f, com.example.engine.SvpGlRenderer.coarseSearchRadiusPx(16f, downscale = 1), 1e-6f)
+        assertEquals(4f, com.example.engine.SvpGlRenderer.coarseSearchRadiusPx(16f, downscale = 4), 1e-6f)
+        assertEquals(32f, com.example.engine.SvpGlRenderer.coarseToFinePx(8f, downscale = 4), 1e-6f)
+        assertEquals(16f, com.example.engine.SvpGlRenderer.coarseSearchRadiusPx(16f, downscale = 0), 1e-6f)
+    }
+
+    @Test
+    fun thermalThrottleTierMapsPlatformStatusToWorkBudget() {
+        // PowerManager.THERMAL_STATUS_*: NONE=0, LIGHT=1, MODERATE=2, SEVERE=3, CRITICAL=4,
+        // EMERGENCY=5, SHUTDOWN=6.
+        assertEquals(ThermalThrottleTier.NONE, ThermalThrottleTier.fromThermalStatus(0))
+        assertEquals(ThermalThrottleTier.NONE, ThermalThrottleTier.fromThermalStatus(1))
+        assertEquals(ThermalThrottleTier.MODERATE, ThermalThrottleTier.fromThermalStatus(2))
+        assertEquals(ThermalThrottleTier.SEVERE, ThermalThrottleTier.fromThermalStatus(3))
+        assertEquals(ThermalThrottleTier.SEVERE, ThermalThrottleTier.fromThermalStatus(4))
+        assertEquals(ThermalThrottleTier.SEVERE, ThermalThrottleTier.fromThermalStatus(5))
+        assertEquals(ThermalThrottleTier.SEVERE, ThermalThrottleTier.fromThermalStatus(6))
+
+        // Unknown / future / negative values must never disable interpolation by accident.
+        assertEquals(ThermalThrottleTier.NONE, ThermalThrottleTier.fromThermalStatus(-1))
+        assertEquals(ThermalThrottleTier.NONE, ThermalThrottleTier.fromThermalStatus(99))
+
+        // Work budget only ever shrinks as the tier climbs.
+        assertTrue(ThermalThrottleTier.NONE.allowsFineLevel)
+        assertTrue(ThermalThrottleTier.NONE.allowsInterpolation)
+        assertFalse(ThermalThrottleTier.MODERATE.allowsFineLevel)
+        assertTrue(ThermalThrottleTier.MODERATE.allowsInterpolation)
+        assertFalse(ThermalThrottleTier.SEVERE.allowsFineLevel)
+        assertFalse(ThermalThrottleTier.SEVERE.allowsInterpolation)
     }
 
     @Test

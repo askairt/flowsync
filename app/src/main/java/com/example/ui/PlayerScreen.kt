@@ -478,6 +478,7 @@ fun PlayerScreen(
                     videoWidth = uiState.videoWidth,
                     videoHeight = uiState.videoHeight,
                     sourceFrameRate = uiState.sourceFrameRate,
+                    thermalTier = uiState.thermalTier,
                     isPlaying = uiState.isPlaying,
                     streamResetToken = uiState.streamResetToken,
                     displayRefreshRates = displayRefreshRates,
@@ -591,13 +592,20 @@ fun PlayerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = if (effectiveControlsVisible) 58.dp else 12.dp),
+                            // Lift clear of the seekbar + timestamp row while the HUD is up (they used
+                            // to sit right on top of both track ends); drop back down when it hides.
+                            .padding(
+                                horizontal = 12.dp,
+                                vertical = if (effectiveControlsVisible) 96.dp else 12.dp
+                            )
+                            .testTag("split_ab_badges"),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Surface(
                             color = CinemaOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            modifier = Modifier.testTag("split_badge_native")
                         ) {
                             Text(
                                 text = "NATIVE ${telemetry.sourceFps.toInt()} FPS",
@@ -609,7 +617,8 @@ fun PlayerScreen(
                         Surface(
                             color = CinemaOverlayGlass,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, CinemaCyanAccent.copy(alpha = 0.6f))
+                            border = BorderStroke(1.dp, CinemaCyanAccent.copy(alpha = 0.6f)),
+                            modifier = Modifier.testTag("split_badge_flowsync")
                         ) {
                             val flowBadgeFps = if (telemetry.outputFps >= 1f) {
                                 telemetry.outputFps.toInt()

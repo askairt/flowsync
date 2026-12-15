@@ -38,18 +38,18 @@ import kotlin.math.max
 /**
  * Real-time SVP-style OpenGL ES Motion-Compensated Frame Interpolation Renderer.
  *
- * GPU flow pipeline (single-level, deliberately NOT a pyramid):
+ * GPU flow pipeline (2-level coarse-to-fine, single direction):
  *   1. Captures hardware-decoded ExoPlayer frames via SurfaceTexture (OES).
- *   2. Packs prev/curr luma into one 160x90 RGBA8 texture (R = prev, G = curr).
- *   3. Dense block matching at 160x90 — LDSP/SDSP diamond search, radius +/-16 px, 2x parabolic
- *      sub-pixel refinement — storing forward flow as RGBA8 (bias 0.5 / scale 0.5).
- *   4. Component-wise 3x3 median + divergence pass (outlier rejection, occlusion signal in .a).
+ *   2. Packs prev/curr luma into one RGBA8 texture (R = prev, G = curr) at 160x90 and at 80x45.
+ *   3. Coarse 80x45 block match: wide LDSP/SDSP search over radius +/-8 coarse px (= the same
+ *      +/-16 px optical range), then a component-wise 3x3 median.
+ *   4. Fine 160x90 refinement seeded by the upsampled coarse median: tight local diamond search
+ *      plus two-stage parabolic sub-pixel fitting, then the 3x3 median + divergence pass.
  *   5. 1x1 frame-level cut probe (mean |prev-curr| luma) so hard cuts never morph.
  *   6. Warps both frames at full display resolution with per-pixel confidence / warp-error gates.
  *
- * The earlier 3-level FP16 bidirectional pyramid was removed: its fusion shredded the warp on
- * real Mali/Adreno devices, and the single-level RGBA8 matcher matches the always-clean CPU
- * estimator. Any "PYR" badge text left in the UI was stale marketing copy, not a live code path.
+ * Deliberately NOT a bidirectionally-fused pyramid: that fusion shredded warps on real Mali/Adreno
+ * devices. Flow is stored half-float (RGBA16F) when the driver verifies the FBO, else RGBA8.
  */
 class SvpGlRenderer(
     private val displayRefreshRates: List<Float>,
@@ -63,11 +63,37 @@ class SvpGlRenderer(
 
     companion object {
         private const val TAG = "SvpGlRenderer"
-        // Single-level dense block-matching flow (direct GPU port of CpuMotionEstimator).
+        // Two-level coarse-to-fine dense block-matching flow. The fine level is still a direct GPU
+        // port of CpuMotionEstimator; the coarse level searches the wide radius cheaply on a
+        // half-resolution grid and seeds the fine pass, which only walks a tight local diamond.
         internal const val BM_W = 160
         internal const val BM_H = 90
+        internal const val BM_COARSE_W = BM_W / 2
+        internal const val BM_COARSE_H = BM_H / 2
+        internal const val BM_DOWNSCALE = 2
         private const val BM_RADIUS = 16f
         private const val BM_STATIC_BIAS = 0.12f
+
+        /** Coarse-grid search radius that covers the same optical range as [fineRadiusPx]. */
+        internal fun coarseSearchRadiusPx(fineRadiusPx: Float, downscale: Int = BM_DOWNSCALE): Float =
+            fineRadiusPx / downscale.coerceAtLeast(1)
+
+        /** A displacement of N coarse pixels is N * downscale fine pixels. */
+        internal fun coarseToFinePx(coarsePx: Float, downscale: Int = BM_DOWNSCALE): Float =
+            coarsePx * downscale.coerceAtLeast(1)
+
+        /** Extra fine pixels of search to absorb the sub-pixel residual after coarse quantization. */
+        private const val FINE_REFINE_MARGIN_PX = 2.0f
+
+        /**
+         * Local refinement radius on the fine grid. Half of one coarse step (0.5 * downscale fine px)
+         * is the worst-case quantization error of the seed, plus [FINE_REFINE_MARGIN_PX] of margin.
+         */
+        internal fun fineRefineRadiusPx(downscale: Int = BM_DOWNSCALE): Float =
+            downscale.coerceAtLeast(1) * 0.5f + FINE_REFINE_MARGIN_PX
+
+        /** Coarse-grid search radius in coarse pixels (8 for a 16 px fine radius at 2x). */
+        internal val GPU_COARSE_RADIUS: Float = coarseSearchRadiusPx(BM_RADIUS)
 
         // Per-axis flow headroom derived from the search radius instead of a magic scalar.
         // A single value had to be the *smaller* of 16/160 = 0.100 UV (horizontal) and
@@ -195,6 +221,7 @@ class SvpGlRenderer(
     @Volatile private var isPlaybackPlaying = true
     @Volatile private var useFp16Flow = false
     @Volatile private var gpuFlowHealthy = true
+    @Volatile private var thermalTier = ThermalThrottleTier.NONE
     @Volatile private var detectedCapabilities = GpuCapabilities(
         maxDisplayHz = maxDisplayHz,
         supportedRefreshRates = displayRefreshRates
@@ -226,6 +253,7 @@ class SvpGlRenderer(
     private var progFlowMedian = 0
     private var progLumaPack = 0
     private var progBlockMatch = 0
+    private var progBlockMatchRefine = 0
     private var progMcfiPresent = 0
 
     // Framebuffer & texture ring buffers
@@ -240,6 +268,17 @@ class SvpGlRenderer(
     private var flowMedianTex = 0
     private var bmLumaFbo = 0
     private var bmLumaTex = 0
+
+    // Coarse level (BM_COARSE_W x BM_COARSE_H) of the coarse-to-fine matcher.
+    private var coarseLumaFbo = 0
+    private var coarseLumaTex = 0
+    private var coarseFlowFbo = 0
+    private var coarseFlowTex = 0
+    private var coarseMedianFbo = 0
+    private var coarseMedianTex = 0
+
+    /** True when the last GPU frame only ran the coarse level (thermal throttle). */
+    @Volatile private var gpuFlowCoarseOnly = false
     private var cutMeanFbo = 0
     private var cutMeanTex = 0
     private var progCutMean = 0
@@ -400,6 +439,7 @@ class SvpGlRenderer(
     private fun evaluateGpuFlowHealth() {
         val linked = isProgramLinked(progLumaPack) &&
             isProgramLinked(progBlockMatch) &&
+            isProgramLinked(progBlockMatchRefine) &&
             isProgramLinked(progFlowMedian) &&
             isProgramLinked(progCutMean) &&
             isProgramLinked(progMcfiPresent)
@@ -409,7 +449,7 @@ class SvpGlRenderer(
         }
         val flowFormat = if (useFp16Flow) "RGBA16F" else "RGBA8"
         val suffix = if (linked) {
-            " | GPU flow: OK (block-match $flowFormat)"
+            " | GPU flow: OK (2-level block-match $flowFormat)"
         } else {
             " | GPU flow: SHADER LINK FAILED — using CPU fallback"
         }
@@ -432,6 +472,7 @@ class SvpGlRenderer(
         progFlowMedian = 0
         progLumaPack = 0
         progBlockMatch = 0
+        progBlockMatchRefine = 0
         progMcfiPresent = 0
         frameFboW = 0
         frameFboH = 0
@@ -443,6 +484,12 @@ class SvpGlRenderer(
         flowMedianTex = 0
         bmLumaFbo = 0
         bmLumaTex = 0
+        coarseLumaFbo = 0
+        coarseLumaTex = 0
+        coarseFlowFbo = 0
+        coarseFlowTex = 0
+        coarseMedianFbo = 0
+        coarseMedianTex = 0
         cutMeanFbo = 0
         cutMeanTex = 0
         progCutMean = 0
@@ -515,7 +562,9 @@ class SvpGlRenderer(
         // 3. Compute sub-frame interpolation phase alpha in [0, 1]
         val sourceFps = currentSourceFps()
         val targetFps = cfg.targetFpsMode.resolveTargetFps(sourceFps, maxDisplayHz)
+        // SEVERE thermal pressure drops to native passthrough until the device recovers.
         val interpolationEnabled = cfg.targetFpsMode != TargetFpsMode.OFF &&
+            thermalTier.allowsInterpolation &&
             decodedFrameCount >= 2 &&
             targetFps > sourceFps * 1.05f
 
@@ -536,7 +585,13 @@ class SvpGlRenderer(
         if (decodedFrameCount > 0L) {
             val prevSlot = 1 - currSlot
             val activeIsGpu = useGpuFlow || cpuFlowTex == 0
-            val activeFlowTex = if (activeIsGpu) flowMedianTex else cpuFlowTex
+            val activeFlowTex = when {
+                !activeIsGpu -> cpuFlowTex
+                // Coarse-only (thermal MODERATE) presents the coarse median directly: the flow is
+                // stored in UV, so the present pass samples it with the same decode math.
+                gpuFlowCoarseOnly -> coarseMedianTex
+                else -> flowMedianTex
+            }
             drawMcfiPresentPass(
                 prevTex = frameTexs[prevSlot],
                 currTex = frameTexs[currSlot],
@@ -569,11 +624,12 @@ class SvpGlRenderer(
             val measuredOutFps = flushedSample.coerceIn(0f, maxDisplayHz * 1.1f)
 
             val backendLabel = if (useGpuFlow) {
+                val vendor = if (detectedCapabilities.isAdreno) "ADRENO" else "GPU"
+                val storage = if (useFp16Flow) "FP16" else "8B"
                 when {
-                    detectedCapabilities.isAdreno && useFp16Flow -> "ADRENO • BM16 FP16"
-                    useFp16Flow -> "GPU • BM16 FP16"
-                    detectedCapabilities.isAdreno -> "ADRENO • BM16 8B"
-                    else -> "GPU • BM16 8B"
+                    !thermalTier.allowsInterpolation -> "$vendor • THERMAL NATIVE"
+                    gpuFlowCoarseOnly -> "$vendor • BM1L $storage"
+                    else -> "$vendor • BM2L $storage"
                 }
             } else {
                 "CPU • ${cfg.cpuThreads}T"
@@ -643,25 +699,46 @@ class SvpGlRenderer(
 
         if (decodedFrameCount >= 2L) {
             if (useGpuFlow) {
-                // Direct GPU port of CpuMotionEstimator: pack the luma of both frames, run dense
-                // diamond-search block matching (single level), then a 3x3 median. The previous
-                // 3-level pyramid + bidirectional fusion shredded the warp on real Mali/Adreno GPUs.
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, bmLumaFbo)
-                GLES20.glViewport(0, 0, BM_W, BM_H)
-                drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
+                // Two-level coarse-to-fine dense block matching (single direction only: the old
+                // bidirectional pyramid fusion is what shredded warps on Mali/Adreno).
+                //   coarse 80x45: wide diamond search over the full radius, then 3x3 median
+                //   fine  160x90: tight local refinement seeded by the upsampled coarse median
+                val tier = thermalTier
+                gpuFlowCoarseOnly = !tier.allowsFineLevel
+                if (tier.allowsInterpolation) {
+                    // Coarse packed luma: rendering LUMA_PACK at 80x45 is a bilinear downsample.
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseLumaFbo)
+                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                    drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
 
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
-                GLES20.glViewport(0, 0, BM_W, BM_H)
-                drawBlockMatchPass(bmLumaTex, useFp16Flow)
+                    // Full-resolution packed luma for refinement and the cut probe.
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, bmLumaFbo)
+                    GLES20.glViewport(0, 0, BM_W, BM_H)
+                    drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
 
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
-                GLES20.glViewport(0, 0, BM_W, BM_H)
-                drawFlowMedianPass()
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseFlowFbo)
+                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                    drawBlockMatchPass(coarseLumaTex, useFp16Flow, coarse = true)
 
-                // 1x1 frame-level cut probe (mean |prev-curr| luma) consumed by the present pass
-                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cutMeanFbo)
-                GLES20.glViewport(0, 0, 1, 1)
-                drawCutMeanPass(bmLumaTex)
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseMedianFbo)
+                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                    drawFlowMedianPass(coarseFlowTex, BM_COARSE_W, BM_COARSE_H)
+
+                    if (tier.allowsFineLevel) {
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
+                        GLES20.glViewport(0, 0, BM_W, BM_H)
+                        drawBlockMatchRefinePass(bmLumaTex, coarseMedianTex)
+
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
+                        GLES20.glViewport(0, 0, BM_W, BM_H)
+                        drawFlowMedianPass(flowFusedTex, BM_W, BM_H)
+                    }
+
+                    // 1x1 frame-level cut probe (mean |prev-curr| luma) consumed by the present pass
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cutMeanFbo)
+                    GLES20.glViewport(0, 0, 1, 1)
+                    drawCutMeanPass(bmLumaTex)
+                }
 
                 sceneCutDetected = isLargeJump
                 val flowCostMs = (System.nanoTime() - flowStartNs) / 1_000_000f
@@ -745,10 +822,10 @@ class SvpGlRenderer(
         val recommended = if (isSoftware) ComputeBackend.CPU_MULTICORE else ComputeBackend.GPU_GLES3_ADRENO
         val fp16Tag = if (useFp16Flow) "RGBA16F FP16" else "RGBA8"
         val note = when {
-            isAdreno -> "${adrenoModel ?: "Qualcomm Adreno"} detected — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) active for silky 60–${maxDisplayHz.toInt()} FPS."
-            isMali -> "ARM Mali GPU detected — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) & median/divergence occlusion fill active."
+            isAdreno -> "${adrenoModel ?: "Qualcomm Adreno"} detected — 2-level coarse-to-fine block matching (80x45 → 160x90, ±16 px, $fp16Tag flow) active for silky 60–${maxDisplayHz.toInt()} FPS."
+            isMali -> "ARM Mali GPU detected — 2-level coarse-to-fine block matching (80x45 → 160x90, ±16 px, $fp16Tag flow) & median/divergence occlusion fill active."
             isSoftware -> "Virtual/Software GPU detected — Auto mode uses $cpuCores-core CPU Diamond-Search block matching for best responsiveness."
-            else -> "Hardware GPU detected ($renderer) — single-level dense block matching (160x90, ±16 px, $fp16Tag flow) active with $cpuCores-core CPU fallback."
+            else -> "Hardware GPU detected ($renderer) — 2-level coarse-to-fine block matching (80x45 → 160x90, ±16 px, $fp16Tag flow) active with $cpuCores-core CPU fallback."
         }
 
         detectedCapabilities = GpuCapabilities(
@@ -851,14 +928,21 @@ class SvpGlRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawBlockMatchPass(lumaTex: Int, fp16: Boolean) {
+    /**
+     * Wide diamond-search block match. [coarse] selects the 80x45 grid: the texel size halves and the
+     * radius scales with it, so both levels cover exactly the same optical range in UV.
+     */
+    private fun drawBlockMatchPass(lumaTex: Int, fp16: Boolean, coarse: Boolean = false) {
         GLES20.glUseProgram(progBlockMatch)
         bindQuad(progBlockMatch)
+        val gridW = if (coarse) BM_COARSE_W else BM_W
+        val gridH = if (coarse) BM_COARSE_H else BM_H
+        val radius = if (coarse) GPU_COARSE_RADIUS else BM_RADIUS
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lumaTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progBlockMatch, "uLuma"), 0)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(progBlockMatch, "uTexel"), 1f / BM_W, 1f / BM_H)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uRadius"), BM_RADIUS)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(progBlockMatch, "uTexel"), 1f / gridW, 1f / gridH)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uRadius"), radius)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatch, "uStaticBias"), BM_STATIC_BIAS)
         GLES20.glUniform2f(
             GLES20.glGetUniformLocation(progBlockMatch, "uMaxFlowUv"),
@@ -882,16 +966,53 @@ class SvpGlRenderer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawFlowMedianPass() {
+    /** Fine-level refinement: tight local search seeded by the coarse median. */
+    private fun drawBlockMatchRefinePass(lumaTex: Int, coarseFlowTex: Int) {
+        if (progBlockMatchRefine == 0) return
+        GLES20.glUseProgram(progBlockMatchRefine)
+        bindQuad(progBlockMatchRefine)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lumaTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progBlockMatchRefine, "uLuma"), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, coarseFlowTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progBlockMatchRefine, "uCoarseFlow"), 1)
+        GLES20.glUniform2f(
+            GLES20.glGetUniformLocation(progBlockMatchRefine, "uTexel"),
+            1f / BM_W,
+            1f / BM_H
+        )
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(progBlockMatchRefine, "uRadius"),
+            fineRefineRadiusPx()
+        )
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(progBlockMatchRefine, "uStaticBias"),
+            BM_STATIC_BIAS
+        )
+        GLES20.glUniform2f(
+            GLES20.glGetUniformLocation(progBlockMatchRefine, "uMaxFlowUv"),
+            GPU_MAX_FLOW_U,
+            GPU_MAX_FLOW_V
+        )
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatchRefine, "uFlowBias"), if (useFp16Flow) 0f else 0.5f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatchRefine, "uFlowScale"), if (useFp16Flow) 1f else 0.5f)
+        // Coarse and fine levels share one storage format, so the coarse decode uses the same pair.
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatchRefine, "uCoarseBias"), if (useFp16Flow) 0f else 0.5f)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(progBlockMatchRefine, "uCoarseScale"), if (useFp16Flow) 1f else 0.5f)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    private fun drawFlowMedianPass(sourceTex: Int, srcW: Int, srcH: Int) {
         GLES20.glUseProgram(progFlowMedian)
         bindQuad(progFlowMedian)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowFusedTex)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, sourceTex)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(progFlowMedian, "uFlowTex"), 0)
         GLES20.glUniform2f(
             GLES20.glGetUniformLocation(progFlowMedian, "uTexelSize"),
-            1f / BM_W,
-            1f / BM_H
+            1f / srcW,
+            1f / srcH
         )
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowBias"), if (useFp16Flow) 0f else 0.5f)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(progFlowMedian, "uFlowScale"), if (useFp16Flow) 1f else 0.5f)
@@ -1165,8 +1286,9 @@ class SvpGlRenderer(
     }
 
     private fun createFlowResources() {
-        // Single-level block-matching flow field at BM_W x BM_H. RGBA16F when the driver allows it
-        // (higher vector precision, no 0.5 bias), otherwise the byte-exact RGBA8 layout.
+        // Coarse-to-fine flow field: fine level at BM_W x BM_H, coarse level at half resolution.
+        // RGBA16F when the driver allows it (higher vector precision, no 0.5 bias), otherwise the
+        // byte-exact RGBA8 layout.
         val fused = createVerifiedFlowFbo()
         flowFusedFbo = fused.first
         flowFusedTex = fused.second
@@ -1178,6 +1300,18 @@ class SvpGlRenderer(
         val luma = createFboWithTexture(BM_W, BM_H, fp16 = false)
         bmLumaFbo = luma.first
         bmLumaTex = luma.second
+
+        val coarse = createCoarseFlowFbo()
+        coarseFlowFbo = coarse.first
+        coarseFlowTex = coarse.second
+
+        val coarseMedian = createCoarseFlowFbo()
+        coarseMedianFbo = coarseMedian.first
+        coarseMedianTex = coarseMedian.second
+
+        val coarseLuma = createFboWithTexture(BM_COARSE_W, BM_COARSE_H, fp16 = false)
+        coarseLumaFbo = coarseLuma.first
+        coarseLumaTex = coarseLuma.second
 
         val cut = createFboWithTexture(1, 1, fp16 = false)
         cutMeanFbo = cut.first
@@ -1208,6 +1342,33 @@ class SvpGlRenderer(
         GLES20.glDeleteTextures(1, intArrayOf(created.second), 0)
         useFp16Flow = false
         return createFboWithTexture(BM_W, BM_H, fp16 = false)
+    }
+
+    /**
+     * Coarse-level flow target. It must use the same storage format as the fine level so the refine
+     * pass can decode it with one bias/scale pair, and so a thermal downgrade to coarse-only still
+     * feeds the present pass a decodable texture.
+     */
+    private fun createCoarseFlowFbo(): Pair<Int, Int> {
+        val created = createFboWithTexture(BM_COARSE_W, BM_COARSE_H, fp16 = useFp16Flow)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, created.first)
+        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) return created
+
+        Log.w(TAG, "Coarse flow FBO incomplete (0x${Integer.toHexString(status)}); using RGBA8")
+        GLES20.glDeleteFramebuffers(1, intArrayOf(created.first), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(created.second), 0)
+        useFp16Flow = false
+        return createFboWithTexture(BM_COARSE_W, BM_COARSE_H, fp16 = false)
+    }
+
+    /**
+     * Thermal / pause policy hook. Must be called on the GL thread or before the next frame; the
+     * value is read once per decoded frame while building the flow chain.
+     */
+    fun setThermalTier(tier: ThermalThrottleTier) {
+        thermalTier = tier
     }
 
     private fun ensureFrameRingBuffers(w: Int, h: Int) {
@@ -1260,6 +1421,10 @@ class SvpGlRenderer(
         progFlowMedian = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.FLOW_MEDIAN_FS)
         progLumaPack = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.LUMA_PACK_FS)
         progBlockMatch = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.BLOCK_MATCH_FS)
+        progBlockMatchRefine = linkProgram(
+            OpticalFlowShaders.SIMPLE_QUAD_VS,
+            OpticalFlowShaders.BLOCK_MATCH_REFINE_FS
+        )
         progCutMean = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.CUT_MEAN_FS)
         progMcfiPresent = linkProgram(OpticalFlowShaders.PRESENT_ASPECT_VS, OpticalFlowShaders.MCFI_WARP_PRESENT_FS)
     }

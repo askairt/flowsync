@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -60,6 +61,7 @@ import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
 import com.example.engine.AudioEnhancementController
 import com.example.engine.FlowSyncBenchmark
+import com.example.engine.ThermalThrottleTier
 import com.example.service.FlowSyncPlaybackService
 import com.example.service.PlaybackBridge
 import com.example.service.PlaybackBridgeCallbacks
@@ -111,6 +113,8 @@ data class FlowSyncUiState(
     val isVerticalVideo: Boolean = false,
     /** Nominal container/track frame rate; keeps the SVP source-FPS readout from wobbling. */
     val sourceFrameRate: Float = 0f,
+    /** Device thermal pressure, mapped to the interpolation work the engine is allowed to do. */
+    val thermalTier: ThermalThrottleTier = ThermalThrottleTier.NONE,
     val manualZoom: Float = 1.0f,
     val panOffsetX: Float = 0f,
     val panOffsetY: Float = 0f,
@@ -185,6 +189,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private var benchmarkJob: Job? = null
     private var resumeToastJob: Job? = null
     private var saveConfigJob: Job? = null
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private val failedStreamUrls = mutableSetOf<String>()
     private var decoderRecoveryAttempts = 0
     private var currentMediaHasExplicitTitle = false
@@ -208,6 +213,31 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         initExoPlayer()
         observePreferences()
         startPositionPolling()
+        observeThermalStatus()
+    }
+
+    /**
+     * Thermal pressure drives the interpolation work budget (see [ThermalThrottleTier]). API 29+ only:
+     * older devices simply stay on the full pipeline, which is what they were already doing.
+     */
+    private fun observeThermalStatus() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        runCatching {
+            val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            thermalListener = PowerManager.OnThermalStatusChangedListener { status ->
+                val tier = ThermalThrottleTier.fromThermalStatus(status)
+                if (tier != _uiState.value.thermalTier) {
+                    Log.d(TAG, "thermal status=$status -> $tier")
+                    _uiState.update { it.copy(thermalTier = tier) }
+                }
+            }
+            thermalListener?.let { power.addThermalStatusListener(it) }
+            _uiState.update {
+                it.copy(thermalTier = ThermalThrottleTier.fromThermalStatus(power.currentThermalStatus))
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Thermal status unavailable: ${err.message}")
+        }
     }
 
     private fun detectDisplayRefreshRates(context: Context): List<Float> {
@@ -467,8 +497,15 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
 
     private fun applyDeclaredVideoFrameRate(fps: Float, source: String) {
         val sanitized = if (fps.isFinite() && fps in 1f..240f) fps else 0f
-        if (sanitized == _uiState.value.sourceFrameRate) return
-        Log.d(TAG, "declared video frameRate=$sanitized (§$source)")
+        // These callbacks only fire on track/format changes (a handful per session), so log every
+        // one: an "unchanged" line is what proves the container simply kept the same cadence after a
+        // quality switch, instead of the hook silently not running.
+        val previous = _uiState.value.sourceFrameRate
+        if (sanitized == previous) {
+            Log.d(TAG, "declared video frameRate unchanged=$sanitized (§$source)")
+            return
+        }
+        Log.d(TAG, "declared video frameRate=$sanitized (was $previous, §$source)")
         _uiState.update { it.copy(sourceFrameRate = sanitized) }
     }
 
@@ -2046,6 +2083,13 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val power = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                thermalListener?.let { power?.removeThermalStatusListener(it) }
+            }
+        }
+        thermalListener = null
         persistCurrentProgressSnapshot()
         PlaybackBridge.callbacks = null
         FlowSyncPlaybackService.stop(appContext)
