@@ -32,12 +32,15 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -83,9 +86,12 @@ import com.example.data.DiscoveryCategory
 import com.example.data.DiscoveryPage
 import com.example.data.DiscoveryPager
 import com.example.data.DiscoveryVideo
+import com.example.data.LocalFolderBookmark
+import com.example.data.LocalMediaFile
 import com.example.data.RecentStreamItem
 import com.example.data.StreamSourceType
 import com.example.data.VideoProgressEntry
+import com.example.stream.LocalMediaRules
 import com.example.ui.theme.LocalFlowSyncDarkTheme
 import com.example.viewmodel.FlowSyncUiState
 import java.util.Locale
@@ -122,6 +128,11 @@ fun HomeScreen(
     onRunDiscoverySearch: () -> Unit = {},
     onNextDiscoveryPage: () -> Unit = {},
     onPreviousDiscoveryPage: () -> Unit = {},
+    onAddLocalFolder: () -> Unit = {},
+    onRemoveLocalFolder: (String) -> Unit = {},
+    onSelectLocalFolder: (String) -> Unit = {},
+    onPlayLocalFile: (LocalMediaFile) -> Unit = {},
+    onPlayLocalFolder: (List<LocalMediaFile>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -163,6 +174,21 @@ fun HomeScreen(
                 progress = uiState.watchProgress,
                 onPlay = { item -> onPlayUrl(item.url, item.url) },
                 onRemove = { item -> onDeleteRecent(item.id) }
+            )
+        }
+
+        item {
+            LocalFoldersSection(
+                bookmarks = uiState.localFolderBookmarks,
+                selectedUri = uiState.selectedLocalFolderUri,
+                files = uiState.localFolderFiles,
+                isScanning = uiState.isScanningLocalFolder,
+                error = uiState.localFolderError,
+                onAddFolder = onAddLocalFolder,
+                onRemoveFolder = onRemoveLocalFolder,
+                onSelectFolder = onSelectLocalFolder,
+                onPlayFile = onPlayLocalFile,
+                onPlayFolder = onPlayLocalFolder
             )
         }
 
@@ -696,6 +722,238 @@ private fun SourceBadge(sourceType: StreamSourceType) {
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4b. Local folders (SAF OpenDocumentTree bookmarks)
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun LocalFoldersSection(
+    bookmarks: List<LocalFolderBookmark>,
+    selectedUri: String?,
+    files: List<LocalMediaFile>,
+    isScanning: Boolean,
+    error: String?,
+    onAddFolder: () -> Unit,
+    onRemoveFolder: (String) -> Unit,
+    onSelectFolder: (String) -> Unit,
+    onPlayFile: (LocalMediaFile) -> Unit,
+    onPlayFolder: (List<LocalMediaFile>) -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.testTag("local_folders_section")
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.label_local_folders).uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 1.2.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onAddFolder,
+                modifier = Modifier.testTag("add_local_folder_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CreateNewFolder,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = stringResource(R.string.action_add_folder),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
+
+        if (bookmarks.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = stringResource(R.string.local_folders_empty_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(bookmarks.size) { index ->
+                    val bookmark = bookmarks[index]
+                    val selected = bookmark.treeUri == selectedUri
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        modifier = Modifier.clickable { onSelectFolder(bookmark.treeUri) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                .testTag("local_folder_chip_$index")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                tint = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = bookmark.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 160.dp)
+                            )
+                            IconButton(
+                                onClick = { onRemoveFolder(bookmark.treeUri) },
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .testTag("remove_local_folder_$index")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = stringResource(R.string.cd_remove_local_folder),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            when {
+                error != null -> {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("local_folder_error")
+                    )
+                }
+                isScanning && files.isEmpty() -> {
+                    repeat(2) { DiscoveryPlaceholder() }
+                }
+                files.isNotEmpty() -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.label_local_folder_count, files.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { onPlayFolder(files) },
+                            modifier = Modifier.testTag("local_folder_play_all")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.action_play_all_folder),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    files.take(20).forEachIndexed { index, file ->
+                        LocalFileRow(
+                            file = file,
+                            onClick = { onPlayFile(file) },
+                            modifier = Modifier.testTag("local_folder_file_$index")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalFileRow(
+    file: LocalMediaFile,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sizeLabel = LocalMediaRules.formatSize(file.sizeBytes)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(width = 44.dp, height = 32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Movie,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = file.parsedTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val subtitle = buildString {
+                if (sizeLabel.isNotBlank()) append(sizeLabel)
+                val ext = LocalMediaRules.extensionOf(file.displayName).uppercase()
+                if (ext.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append(ext)
+                }
+            }
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Icon(
+            imageVector = Icons.Filled.PlayArrow,
+            contentDescription = stringResource(R.string.cd_play),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp)
         )
     }
 }

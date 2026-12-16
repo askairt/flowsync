@@ -169,6 +169,12 @@
     <string name="cd_discovery_prev_page">Previous page</string>
     <string name="cd_discovery_next_page">Next page</string>
     <string name="action_queue_files">Queue files</string>
+    <string name="label_local_folders">Local folders</string>
+    <string name="action_add_folder">Add folder</string>
+    <string name="local_folders_empty_hint">Bookmark a folder once and FlowSync remembers it — no storage permission needed.</string>
+    <string name="cd_remove_local_folder">Remove folder</string>
+    <string name="label_local_folder_count">%1$d videos</string>
+    <string name="action_play_all_folder">Play all</string>
     <string name="cd_remove_recent">Remove from recents</string>
     <string name="cd_theme_toggle">Toggle light or dark theme</string>
 </resources>

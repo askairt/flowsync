@@ -58,6 +58,7 @@ class PreferencesRepository(private val context: Context) {
         val AUDIO_ENHANCEMENT = stringPreferencesKey("audio_enhancement_config")
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val RECENT_STREAMS = stringPreferencesKey("recent_streams_json")
+        val LOCAL_FOLDER_BOOKMARKS = stringPreferencesKey("local_folder_bookmarks")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
     }
 
@@ -117,6 +118,17 @@ class PreferencesRepository(private val context: Context) {
 
     val watchProgressFlow: Flow<Map<String, VideoProgressEntry>> = context.flowSyncDataStore.data.map { prefs ->
         parseWatchProgress(prefs[Keys.WATCH_PROGRESS].orEmpty())
+    }
+
+    /** SAF folders the user bookmarked for the local library. */
+    val localFolderBookmarksFlow: Flow<List<LocalFolderBookmark>> = context.flowSyncDataStore.data.map { prefs ->
+        LocalFolderBookmark.decodeList(prefs[Keys.LOCAL_FOLDER_BOOKMARKS])
+    }
+
+    suspend fun saveLocalFolderBookmarks(bookmarks: List<LocalFolderBookmark>) {
+        context.flowSyncDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_FOLDER_BOOKMARKS] = LocalFolderBookmark.encodeList(bookmarks)
+        }
     }
 
     /** Persisted YouTube-discovery rail choice and collapsed state. */

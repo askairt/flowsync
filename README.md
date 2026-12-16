@@ -35,7 +35,7 @@ Grab the latest APK from **[Releases](https://github.com/askairt/flowsync/releas
 
 **Player, Gestures & Audio**
 - **Direct Essential HUD & Landscape Sidebar**: direct access to Subtitles, Audio, Quality, SVP Settings, and Fullscreen on the bottom bar + PiP/Miniplayer in the top-right; in landscape fullscreen, settings open in a translucent 320 dp right-hand slide-in sidebar so small-screen phones keep ~64% of live video visible.
-- **Action-First Home, YouTube Discovery & Search**: slim header with hardware readout, unified URL/Local/Queue launcher, compact Recent Playback list with resume timestamps, collapsible NewPipe YouTube Discovery (5 categories + paginated YouTube search), Now Playing mini-bar, and an In-App Update Checker (`AppUpdateChecker`).
+- **Action-First Home, Local Folders & YouTube Discovery**: slim header with hardware readout, unified URL/Local/Queue launcher, compact Recent Playback list with resume timestamps, zero-permission **Local Folder Browser** (`OpenDocumentTree` with natural episode sorting & Play All), collapsible NewPipe YouTube Discovery (5 categories + paginated YouTube search), swipe-to-stop Now Playing mini-bar, and a 1-tap In-App APK Updater (`AppUpdateChecker` + `FileProvider`).
 - **Subtitle Styling & Sync**: embedded DASH/HLS tracks, external `.srt`/`.vtt`/`.ass`/`.ssa`/`.ttml` loader, online subtitle search (`OnlineSubtitleService`), live timing offset (`SubtitleTimeShifter`), and live subtitle appearance controls (size, color, background opacity, outline, vertical lift).
 - **Screen Lock Mode**: disables accidental touch/swipe/double-tap/pinch gestures in fullscreen with an auto-hiding tap-to-reveal Unlock pill.
 - **Loop Mode**: cycle `Off` → `Loop One` (`REPEAT_MODE_ONE`) or set custom **A–B Loop** points with live timestamp badge and automatic wrap-around.
@@ -74,25 +74,29 @@ app/src/main/java/com/example/
 ├── service/
 │   └── FlowSyncPlaybackService.kt     # Foreground mediaPlayback service for background playback controls
 ├── stream/
-│   ├── ExternalIntentParser.kt        # Parses ACTION_SEND / ACTION_VIEW intents for YouTube, direct videos, HLS/DASH/RTSP
-│   ├── NewPipeYouTubeExtractor.kt     # NewPipeExtractor v0.27.1 downloader, c= UA matching, WebView auth forwarding
+│   ├── ExternalIntentParser.kt        # Parses ACTION_SEND / ACTION_VIEW intents & Movie (Year) / Series SxxExx titles
+│   ├── LocalLibraryScanner.kt         # Zero-permission SAF OpenDocumentTree folder scanner & natural episode sorter
+│   ├── NewPipeYouTubeExtractor.kt     # NewPipeExtractor v0.27.1 downloader, Discovery/Search pagination & c= UA matching
 │   ├── OnlineSubtitleService.kt       # Online subtitle search and download client
 │   ├── SubtitleTimeShifter.kt         # Subtitle timestamp offset shifter
 │   ├── YouTubeCookieStore.kt          # YouTube cookie & SAPISIDHASH builder
 │   └── YouTubeStreamResolver.kt       # Curated streams, YouTube resolution pipeline, InnerTube fallback & deep prober
 ├── viewmodel/
+│   ├── DiscoveryController.kt         # YouTube Discovery rails, paginated search & page cache controller
 │   └── FlowSyncViewModel.kt           # Single source of truth state holder, ExoPlayer lifecycle, tracks, loop, lock & EQ
 └── ui/
-    ├── FlowSyncApp.kt                 # Single persistent Scaffold + NavigationBar/NavigationRail shell
-    ├── HomeScreen.kt                  # Home feed & stream launcher
-    ├── PlayerScreen.kt                # Video player stage, HUDs, overlays & landscape fullscreen sidebar
+    ├── FlowSyncApp.kt                 # Single persistent Scaffold + NavigationBar/NavigationRail + swipe-to-stop mini-bar
+    ├── HomeScreen.kt                  # Action-first Home, Recent Playback, Local Folders & YouTube Discovery/Search
+    ├── PlayerScreen.kt                # Video player stage, gestures & landscape fullscreen sidebar
+    ├── PlayerHudOverlay.kt            # Direct-access player HUD, telemetry badge, A–B loop & gesture overlays
     ├── PlayerStudioConsole.kt         # Portrait/landscape-split SVP studio controls
-    ├── PlayerExtrasSheets.kt          # Track, subtitle, picture tuning & playback bottom sheets
+    ├── PlayerExtrasSheets.kt          # Track, subtitle style/sync, picture tuning & playback bottom sheets
     ├── AudioEqualizerPanel.kt         # Equalizer preset chips, 5-band sliders, bass & loudness controls
+    ├── AppUpdateDialog.kt             # 1-tap in-app GitHub Release APK downloader & installer dialog
     ├── OnlineSubtitleSheet.kt         # Online subtitle search & apply sheet
-    ├── EngineLabScreen.kt             # Optical flow settings, benchmark & hardware diagnostics
+    ├── EngineLabScreen.kt             # Optical flow settings, benchmark, updates & hardware diagnostics
     ├── YouTubeSignInDialog.kt         # WebView sign-in & stream fallback dialog
-    └── theme/Theme.kt                 # Material 3 dark cinema theme
+    └── theme/Theme.kt                 # Material 3 dark cinema theme (ElectricCyan)
 ```
 
 ## Build & Test

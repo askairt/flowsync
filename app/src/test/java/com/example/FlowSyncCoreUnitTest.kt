@@ -25,6 +25,9 @@ import com.example.engine.CpuMotionEstimator
 import com.example.engine.FlowSyncBenchmark
 import com.example.engine.SvpGlRenderer
 import com.example.engine.ThermalThrottleTier
+import com.example.data.LocalFolderBookmark
+import com.example.data.LocalMediaFile
+import com.example.stream.LocalMediaRules
 import com.example.stream.NewPipeYouTubeExtractor
 import com.example.stream.OnlineSubtitleService
 import com.example.stream.SubtitleTimeShifter
@@ -1260,5 +1263,89 @@ class FlowSyncCoreUnitTest {
         assertEquals(90, com.example.engine.SvpGlRenderer.BM_H)
         assertEquals(80, com.example.engine.SvpGlRenderer.BM_COARSE_W)
         assertEquals(45, com.example.engine.SvpGlRenderer.BM_COARSE_H)
+    }
+    @Test
+    fun roundTripsLocalFolderBookmarks() {
+        val bookmarks = listOf(
+            LocalFolderBookmark("content://com.android.externalstorage.documents/tree/primary%3AMovies", "Movies"),
+            LocalFolderBookmark("content://com.android.externalstorage.documents/tree/primary%3ATV%20Shows", "TV\tShows\nPart 1 \\ Beta")
+        )
+        val encoded = LocalFolderBookmark.encodeList(bookmarks)
+        val restored = LocalFolderBookmark.decodeList(encoded)
+        assertEquals(bookmarks, restored)
+
+        // Corrupt lines and duplicates are dropped rather than crashing the Home list.
+        val messy = listOf(
+            "Movies\tcontent://tree/a",
+            "no-separator",
+            "\t",
+            "Dup\tcontent://tree/a",
+            "TV\tcontent://tree/b"
+        ).joinToString("\n")
+        assertEquals(
+            listOf(
+                LocalFolderBookmark("content://tree/a", "Movies"),
+                LocalFolderBookmark("content://tree/b", "TV")
+            ),
+            LocalFolderBookmark.decodeList(messy)
+        )
+        assertTrue(LocalFolderBookmark.decodeList(null).isEmpty())
+        assertTrue(LocalFolderBookmark.decodeList("   ").isEmpty())
+    }
+
+    @Test
+    fun filtersVideoFilesInFolderListings() {
+        assertTrue(LocalMediaRules.isVideoFile("clip.mp4", null))
+        assertTrue(LocalMediaRules.isVideoFile("Clip.MKV", "application/octet-stream"))
+        assertTrue(LocalMediaRules.isVideoFile("episode.webm", null))
+        assertTrue(LocalMediaRules.isVideoFile("movie.mov", null))
+        assertTrue(LocalMediaRules.isVideoFile("old.avi", null))
+        assertTrue(LocalMediaRules.isVideoFile("stream.ts", null))
+        assertTrue(LocalMediaRules.isVideoFile("phone.m4v", null))
+        assertTrue(LocalMediaRules.isVideoFile("recording", "video/mp4"))
+
+        assertFalse(LocalMediaRules.isVideoFile("notes.txt", "text/plain"))
+        assertFalse(LocalMediaRules.isVideoFile("poster.jpg", "image/jpeg"))
+        assertFalse(LocalMediaRules.isVideoFile("subs.srt", "application/x-subrip"))
+        assertFalse(LocalMediaRules.isVideoFile("noextension", null))
+        assertFalse(LocalMediaRules.isVideoFile(".nomedia", null))
+        assertFalse(LocalMediaRules.isVideoFile("._clip.mp4", "video/mp4"))
+        assertFalse(LocalMediaRules.isVideoFile("folder.mp4", "vnd.android.document/directory"))
+
+        assertEquals("mp4", LocalMediaRules.extensionOf("Clip.MP4"))
+        assertEquals("", LocalMediaRules.extensionOf(".mp4"))
+        assertEquals("", LocalMediaRules.extensionOf("clip"))
+    }
+
+    @Test
+    fun sortsLocalFilesNaturally() {
+        // Numeric runs compare by value, not character by character.
+        assertTrue(LocalMediaRules.naturalCompare("Ep 2", "Ep 10") < 0)
+        assertTrue(LocalMediaRules.naturalCompare("Ep 10", "Ep 2") > 0)
+        assertEquals(0, LocalMediaRules.naturalCompare("Clip 01", "Clip 1"))
+        assertTrue(LocalMediaRules.naturalCompare("alpha", "Beta") < 0)
+
+        val files = listOf(
+            LocalMediaRules.toMediaFile("uri://3", "Show.S01E10.1080p.mkv", 3L, 0L, "video/x-matroska"),
+            LocalMediaRules.toMediaFile("uri://1", "Show.S01E02.1080p.mkv", 1L, 0L, "video/x-matroska"),
+            LocalMediaRules.toMediaFile("uri://2", "Show.S01E03.1080p.mkv", 2L, 0L, "video/x-matroska")
+        )
+        val sorted = LocalMediaRules.sortFiles(files)
+        assertEquals(listOf("uri://1", "uri://2", "uri://3"), sorted.map { it.uri })
+        assertTrue(sorted.first().parsedTitle.contains("S01E02"))
+        assertFalse(sorted.first().parsedTitle.contains("1080p"))
+
+        // The parsed title also drives ordering, so "Part 2" lands before "Part 10".
+        val parts = listOf("Part 10.mp4", "Part 2.mp4", "Part 1.mp4").mapIndexed { i, name ->
+            LocalMediaRules.toMediaFile("uri://p$i", name, 0L, 0L, "video/mp4")
+        }
+        assertEquals(
+            listOf("Part 1.mp4", "Part 2.mp4", "Part 10.mp4"),
+            LocalMediaRules.sortFiles(parts).map { it.displayName }
+        )
+
+        assertEquals("", LocalMediaRules.formatSize(0L))
+        assertEquals("2.0 GB", LocalMediaRules.formatSize(2L * 1024 * 1024 * 1024))
+        assertTrue(LocalMediaRules.formatSize(5L * 1024 * 1024).endsWith("MB"))
     }
 }

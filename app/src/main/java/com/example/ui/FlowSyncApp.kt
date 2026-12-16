@@ -62,6 +62,7 @@ import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AudioEnhancementConfig
 import com.example.data.DiscoveryCategory
+import com.example.data.LocalMediaFile
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.LoopMode
@@ -164,6 +165,11 @@ fun FlowSyncApp(
     onRunDiscoverySearch: () -> Unit = {},
     onNextDiscoveryPage: () -> Unit = {},
     onPreviousDiscoveryPage: () -> Unit = {},
+    onAddLocalFolder: () -> Unit = {},
+    onRemoveLocalFolder: (String) -> Unit = {},
+    onSelectLocalFolder: (String) -> Unit = {},
+    onPlayLocalFile: (LocalMediaFile) -> Unit = {},
+    onPlayLocalFolder: (List<LocalMediaFile>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {}
 ) {
@@ -389,6 +395,11 @@ fun FlowSyncApp(
                             onRunDiscoverySearch = onRunDiscoverySearch,
                             onNextDiscoveryPage = onNextDiscoveryPage,
                             onPreviousDiscoveryPage = onPreviousDiscoveryPage,
+                            onAddLocalFolder = onAddLocalFolder,
+                            onRemoveLocalFolder = onRemoveLocalFolder,
+                            onSelectLocalFolder = onSelectLocalFolder,
+                            onPlayLocalFile = onPlayLocalFile,
+                            onPlayLocalFolder = onPlayLocalFolder,
                             onOpenUpdate = onOpenUpdate,
                             onCheckForUpdates = onCheckForUpdates
                         )
@@ -477,6 +488,11 @@ private fun ActiveTabContent(
     onRunDiscoverySearch: () -> Unit = {},
     onNextDiscoveryPage: () -> Unit = {},
     onPreviousDiscoveryPage: () -> Unit = {},
+    onAddLocalFolder: () -> Unit = {},
+    onRemoveLocalFolder: (String) -> Unit = {},
+    onSelectLocalFolder: (String) -> Unit = {},
+    onPlayLocalFile: (LocalMediaFile) -> Unit = {},
+    onPlayLocalFolder: (List<LocalMediaFile>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
     onCheckForUpdates: () -> Unit = {}
 ) {
@@ -497,6 +513,11 @@ private fun ActiveTabContent(
             onRunDiscoverySearch = onRunDiscoverySearch,
             onNextDiscoveryPage = onNextDiscoveryPage,
             onPreviousDiscoveryPage = onPreviousDiscoveryPage,
+            onAddLocalFolder = onAddLocalFolder,
+            onRemoveLocalFolder = onRemoveLocalFolder,
+            onSelectLocalFolder = onSelectLocalFolder,
+            onPlayLocalFile = onPlayLocalFile,
+            onPlayLocalFolder = onPlayLocalFolder,
             onOpenUpdate = onOpenUpdate,
             onOpenEngineLab = { onSelectTab(AppTab.ENGINE) },
             onCycleThemeMode = { onSetThemeMode(uiState.themeMode.next()) }

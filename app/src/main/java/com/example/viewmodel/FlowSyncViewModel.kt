@@ -48,6 +48,8 @@ import com.example.data.DiscoveryCategory
 import com.example.data.DiscoveryPage
 import com.example.data.DiscoveryPager
 import com.example.data.DiscoveryVideo
+import com.example.data.LocalFolderBookmark
+import com.example.data.LocalMediaFile
 import com.example.data.ExternalSubtitleConfig
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
@@ -75,6 +77,7 @@ import com.example.service.PlaybackBridgeCallbacks
 import com.example.service.PlaybackBridgeState
 import com.example.stream.ExternalIntentParser
 import com.example.stream.ExternalStreamRequest
+import com.example.stream.LocalLibraryScanner
 import com.example.stream.NewPipeYouTubeExtractor
 import com.example.stream.OnlineSubtitleService
 import com.example.stream.StreamResolutionResult
@@ -136,6 +139,12 @@ data class FlowSyncUiState(
     val discoveryError: String? = null,
     /** User folded the discovery rail away; persisted. */
     val isDiscoveryCollapsed: Boolean = false,
+    /** SAF local library: bookmarked folders, the selected one, and its scanned videos. */
+    val localFolderBookmarks: List<LocalFolderBookmark> = emptyList(),
+    val selectedLocalFolderUri: String? = null,
+    val localFolderFiles: List<LocalMediaFile> = emptyList(),
+    val isScanningLocalFolder: Boolean = false,
+    val localFolderError: String? = null,
     /** Set when a newer GitHub release exists for this build. */
     val availableUpdate: AppUpdateInfo? = null,
     val isCheckingForUpdates: Boolean = false,
@@ -194,7 +203,12 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         .followRedirects(true)
         .build()
     private val streamResolver = YouTubeStreamResolver(httpClient = okHttpClient)
-    private val discoveryExtractor = NewPipeYouTubeExtractor(httpClient = okHttpClient)
+    private val discoveryController = DiscoveryController(
+        scope = viewModelScope,
+        extractor = NewPipeYouTubeExtractor(httpClient = okHttpClient),
+        preferencesRepository = preferencesRepo
+    )
+    private val localLibraryScanner = LocalLibraryScanner(appContext)
     private val onlineSubtitleService = OnlineSubtitleService(httpClient = okHttpClient)
     private val audioEnhancement = AudioEnhancementController()
 
@@ -238,155 +252,166 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         registerPlaybackBridgeCallbacks()
         initExoPlayer()
         observePreferences()
+        observeDiscoveryState()
+        discoveryController.observePreferences()
+        observeLocalFolders()
         startPositionPolling()
         observeThermalStatus()
         checkForUpdatesOncePerSession()
     }
 
-    // --- Home discovery ----------------------------------------------------------------
+    // --- Home discovery (all state/logic lives in DiscoveryController) -------------------
 
-    /** Loads the current category rail. Safe to call repeatedly; no-ops while already fetching. */
-    fun refreshDiscovery(force: Boolean = false) {
-        val state = _uiState.value
-        if (state.isDiscoveryLoading) return
-        if (!force && state.discoveryPages.isNotEmpty()) return
-        loadDiscoveryPage(cursor = null, resetPages = true)
-    }
+    fun refreshDiscovery(force: Boolean = false) = discoveryController.refresh(force)
 
-    fun setDiscoveryCategory(category: DiscoveryCategory) {
-        if (_uiState.value.discoveryCategory == category && _uiState.value.discoveryActiveQuery == null) return
-        _uiState.update {
-            it.copy(
-                discoveryCategory = category,
-                discoveryActiveQuery = null,
-                discoveryPages = emptyList(),
-                discoveryPageIndex = 0,
-                discoveryVideos = emptyList(),
-                discoveryError = null
-            )
-        }
+    fun setDiscoveryCategory(category: DiscoveryCategory) = discoveryController.selectCategory(category)
+
+    fun toggleDiscoveryCollapsed() = discoveryController.toggleCollapsed()
+
+    fun openDiscoverySearch() = discoveryController.openSearch()
+
+    fun closeDiscoverySearch() = discoveryController.closeSearch()
+
+    fun setDiscoveryQuery(query: String) = discoveryController.setQuery(query)
+
+    fun runDiscoverySearch() = discoveryController.runSearch()
+
+    fun nextDiscoveryPage() = discoveryController.nextPage()
+
+    fun previousDiscoveryPage() = discoveryController.previousPage()
+
+    private fun observeDiscoveryState() {
         viewModelScope.launch {
-            preferencesRepo.saveDiscoveryCategory(category)
-            loadDiscoveryPage(cursor = null, resetPages = true)
-        }
-    }
-
-    fun toggleDiscoveryCollapsed() {
-        val collapsed = !_uiState.value.isDiscoveryCollapsed
-        _uiState.update { it.copy(isDiscoveryCollapsed = collapsed) }
-        viewModelScope.launch { preferencesRepo.saveDiscoveryCollapsed(collapsed) }
-        if (!collapsed) refreshDiscovery()
-    }
-
-    // --- Discovery search + paging ------------------------------------------------------
-
-    fun openDiscoverySearch() {
-        _uiState.update { it.copy(isDiscoverySearchOpen = true) }
-    }
-
-    /** Closing search drops the query and falls back to the persisted category rail. */
-    fun closeDiscoverySearch() {
-        val hadQuery = _uiState.value.discoveryActiveQuery != null
-        _uiState.update {
-            it.copy(
-                isDiscoverySearchOpen = false,
-                discoveryQuery = "",
-                discoveryActiveQuery = null,
-                discoveryPages = emptyList(),
-                discoveryPageIndex = 0,
-                discoveryVideos = emptyList(),
-                discoveryError = null
-            )
-        }
-        if (hadQuery) loadDiscoveryPage(cursor = null, resetPages = true)
-    }
-
-    fun setDiscoveryQuery(query: String) {
-        _uiState.update { it.copy(discoveryQuery = query) }
-    }
-
-    fun runDiscoverySearch() {
-        val query = _uiState.value.discoveryQuery.trim()
-        if (query.isEmpty()) {
-            closeDiscoverySearch()
-            return
-        }
-        _uiState.update {
-            it.copy(
-                isDiscoverySearchOpen = true,
-                discoveryActiveQuery = query,
-                discoveryPages = emptyList(),
-                discoveryPageIndex = 0,
-                discoveryVideos = emptyList(),
-                discoveryError = null
-            )
-        }
-        loadDiscoveryPage(cursor = null, resetPages = true)
-    }
-
-    fun nextDiscoveryPage() {
-        val state = _uiState.value
-        if (state.isDiscoveryLoading) return
-        val cursor = state.discoveryPages.getOrNull(state.discoveryPageIndex)?.nextToken ?: return
-        loadDiscoveryPage(cursor = cursor, resetPages = false)
-    }
-
-    /** Pages already fetched are reused, so going back never re-hits the network. */
-    fun previousDiscoveryPage() {
-        val state = _uiState.value
-        if (state.isDiscoveryLoading) return
-        val target = state.discoveryPageIndex - 1
-        val page = state.discoveryPages.getOrNull(target) ?: return
-        _uiState.update {
-            it.copy(discoveryPageIndex = target, discoveryVideos = page.videos, discoveryError = null)
-        }
-    }
-
-    private fun loadDiscoveryPage(cursor: String?, resetPages: Boolean) {
-        val state = _uiState.value
-        val query = state.discoveryActiveQuery ?: state.discoveryCategory.query
-        _uiState.update { it.copy(isDiscoveryLoading = true, discoveryError = null) }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                discoveryExtractor.searchPaged(
-                    query = query,
-                    cursor = cursor,
-                    limit = NewPipeYouTubeExtractor.DISCOVERY_LIMIT
-                )
+            discoveryController.state.collect { discovery ->
+                _uiState.update {
+                    it.copy(
+                        discoveryVideos = discovery.videos,
+                        discoveryPages = discovery.pages,
+                        discoveryPageIndex = discovery.pageIndex,
+                        discoveryQuery = discovery.query,
+                        discoveryActiveQuery = discovery.activeQuery,
+                        isDiscoverySearchOpen = discovery.isSearchOpen,
+                        discoveryCategory = discovery.category,
+                        isDiscoveryLoading = discovery.isLoading,
+                        discoveryError = discovery.error,
+                        isDiscoveryCollapsed = discovery.isCollapsed
+                    )
+                }
             }
+        }
+    }
+
+    // --- Local folder library (SAF OpenDocumentTree, zero storage permissions) ----------
+
+    private fun observeLocalFolders() {
+        viewModelScope.launch {
+            preferencesRepo.localFolderBookmarksFlow.collect { bookmarks ->
+                _uiState.update { state ->
+                    val stillThere = state.selectedLocalFolderUri?.takeIf { uri ->
+                        bookmarks.any { it.treeUri == uri }
+                    }
+                    state.copy(
+                        localFolderBookmarks = bookmarks,
+                        selectedLocalFolderUri = stillThere,
+                        localFolderFiles = if (stillThere == null) emptyList() else state.localFolderFiles
+                    )
+                }
+                // Cold start: scan the first saved folder so its videos are on screen right away.
+                val current = _uiState.value
+                if (current.selectedLocalFolderUri == null &&
+                    bookmarks.isNotEmpty() &&
+                    !current.isScanningLocalFolder
+                ) {
+                    selectLocalFolder(bookmarks.first().treeUri)
+                }
+            }
+        }
+    }
+
+    fun addLocalFolder(treeUri: String, displayName: String) {
+        val uri = treeUri.trim()
+        if (uri.isEmpty()) return
+        val existing = _uiState.value.localFolderBookmarks
+        if (existing.none { it.treeUri == uri }) {
+            val bookmark = LocalFolderBookmark(
+                treeUri = uri,
+                displayName = displayName.ifBlank { "Local Folder" }
+            )
+            val updated = existing + bookmark
+            _uiState.update { it.copy(localFolderBookmarks = updated) }
+            viewModelScope.launch { preferencesRepo.saveLocalFolderBookmarks(updated) }
+        }
+        selectLocalFolder(uri)
+    }
+
+    fun removeLocalFolder(treeUri: String) {
+        val remaining = _uiState.value.localFolderBookmarks.filterNot { it.treeUri == treeUri }
+        _uiState.update { state ->
+            val wasSelected = state.selectedLocalFolderUri == treeUri
+            state.copy(
+                localFolderBookmarks = remaining,
+                selectedLocalFolderUri = if (wasSelected) null else state.selectedLocalFolderUri,
+                localFolderFiles = if (wasSelected) emptyList() else state.localFolderFiles,
+                localFolderError = null
+            )
+        }
+        viewModelScope.launch { preferencesRepo.saveLocalFolderBookmarks(remaining) }
+    }
+
+    /** Scans the chosen bookmark on IO; a revoked grant turns into an inline error, never a crash. */
+    fun selectLocalFolder(treeUri: String) {
+        _uiState.update {
+            it.copy(
+                selectedLocalFolderUri = treeUri,
+                isScanningLocalFolder = true,
+                localFolderError = null
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { localLibraryScanner.scan(treeUri) }
             result.fold(
-                onSuccess = { page ->
-                    _uiState.update { current ->
-                        val pages = if (resetPages) {
-                            listOf(page)
-                        } else {
-                            DiscoveryPager.append(current.discoveryPages, page)
-                        }
-                        val index = if (resetPages) 0 else pages.lastIndex
-                        current.copy(
-                            discoveryPages = pages,
-                            discoveryPageIndex = index,
-                            discoveryVideos = pages.getOrNull(index)?.videos.orEmpty(),
-                            isDiscoveryLoading = false,
-                            discoveryError = if (page.videos.isEmpty()) {
-                                "No videos found for \"$query\""
-                            } else {
-                                null
-                            }
+                onSuccess = { files ->
+                    _uiState.update { state ->
+                        if (state.selectedLocalFolderUri != treeUri) return@update state
+                        state.copy(
+                            localFolderFiles = files,
+                            isScanningLocalFolder = false,
+                            localFolderError = if (files.isEmpty()) "No videos in this folder" else null
                         )
                     }
                 },
                 onFailure = { err ->
-                    Log.w(TAG, "Discovery failed for '$query' (cursor=$cursor): ${err.message}")
-                    _uiState.update {
-                        it.copy(
-                            isDiscoveryLoading = false,
-                            discoveryError = "Discovery is offline right now"
+                    Log.w(TAG, "Local folder scan failed for $treeUri: ${err.message}")
+                    _uiState.update { state ->
+                        if (state.selectedLocalFolderUri != treeUri) return@update state
+                        state.copy(
+                            localFolderFiles = emptyList(),
+                            isScanningLocalFolder = false,
+                            localFolderError = err.message ?: "Folder is unavailable"
                         )
                     }
                 }
             )
         }
+    }
+
+    fun playLocalFolderFile(file: LocalMediaFile) {
+        val uri = Uri.parse(file.uri)
+        openLocalVideoUri(
+            uri = uri,
+            displayName = file.parsedTitle.ifBlank { file.displayName }
+        )
+    }
+
+    /** Queues every scanned file of the folder and starts the first one. */
+    fun playLocalFolder(files: List<LocalMediaFile>) {
+        if (files.isEmpty()) return
+        enqueueLocalVideos(
+            files = files.map { file ->
+                Uri.parse(file.uri) to file.parsedTitle.ifBlank { file.displayName }
+            },
+            playImmediatelyIfIdle = true
+        )
     }
 
     // --- In-app updates ----------------------------------------------------------------
@@ -741,20 +766,6 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             preferencesRepo.watchProgressFlow.collect { progressMap ->
                 _uiState.update { it.copy(watchProgress = progressMap) }
-            }
-        }
-        viewModelScope.launch {
-            preferencesRepo.discoveryPreferencesFlow.collect { discovery ->
-                val categoryChanged = discovery.category != _uiState.value.discoveryCategory
-                _uiState.update {
-                    it.copy(
-                        discoveryCategory = discovery.category,
-                        isDiscoveryCollapsed = discovery.collapsed,
-                        discoveryVideos = if (categoryChanged) emptyList() else it.discoveryVideos,
-                        discoveryPages = if (categoryChanged) emptyList() else it.discoveryPages,
-                        discoveryPageIndex = if (categoryChanged) 0 else it.discoveryPageIndex
-                    )
-                }
             }
         }
     }

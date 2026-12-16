@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.File
 import com.example.stream.ExternalIntentParser
+import com.example.stream.LocalLibraryScanner
 import com.example.ui.AppUpdateDialog
 import com.example.ui.FlowSyncApp
 import com.example.ui.theme.FlowSyncTheme
@@ -152,6 +153,17 @@ class MainActivity : ComponentActivity() {
                         uri to (queryDisplayName(uri) ?: "Local Video")
                     }
                     viewModel.enqueueLocalVideos(items, playImmediatelyIfIdle = true)
+                }
+            }
+
+            // Zero-permission local folder browser via SAF OpenDocumentTree (persisted read grant)
+            val localFolderLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                if (treeUri != null) {
+                    LocalLibraryScanner.persistPermission(this@MainActivity, treeUri)
+                    val name = LocalLibraryScanner.displayNameFor(this@MainActivity, treeUri)
+                    viewModel.addLocalFolder(treeUri.toString(), name)
                 }
             }
 
@@ -344,6 +356,11 @@ class MainActivity : ComponentActivity() {
                     onRunDiscoverySearch = viewModel::runDiscoverySearch,
                     onNextDiscoveryPage = viewModel::nextDiscoveryPage,
                     onPreviousDiscoveryPage = viewModel::previousDiscoveryPage,
+                    onAddLocalFolder = { localFolderLauncher.launch(null) },
+                    onRemoveLocalFolder = viewModel::removeLocalFolder,
+                    onSelectLocalFolder = viewModel::selectLocalFolder,
+                    onPlayLocalFile = viewModel::playLocalFolderFile,
+                    onPlayLocalFolder = viewModel::playLocalFolder,
                     onOpenUpdate = { showUpdateDialog = true },
                     onCheckForUpdates = { viewModel.checkForUpdates(force = true) }
                 )

@@ -238,6 +238,91 @@ data class SubtitleStyleConfig(
     }
 }
 
+/**
+ * A folder the user granted FlowSync read access to via SAF's `OpenDocumentTree`.
+ *
+ * [treeUri] is the persisted `content://.../tree/...` URI; [displayName] is only for the chip label.
+ */
+data class LocalFolderBookmark(
+    val treeUri: String,
+    val displayName: String
+) {
+    /** One-line form, escaped so folder names may contain any character. */
+    fun encode(): String = "${escape(displayName)}$FIELD_SEPARATOR${escape(treeUri)}"
+
+    companion object {
+        private const val FIELD_SEPARATOR = "\t"
+        private const val LIST_SEPARATOR = "\n"
+
+        fun encodeList(bookmarks: List<LocalFolderBookmark>): String =
+            bookmarks.joinToString(LIST_SEPARATOR) { it.encode() }
+
+        /** Unknown or malformed lines are dropped; duplicate tree URIs keep the first entry. */
+        fun decodeList(raw: String?): List<LocalFolderBookmark> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(LIST_SEPARATOR)
+                .mapNotNull { decode(it) }
+                .distinctBy { it.treeUri }
+        }
+
+        fun decode(line: String?): LocalFolderBookmark? {
+            if (line.isNullOrBlank()) return null
+            val parts = line.split(FIELD_SEPARATOR)
+            if (parts.size != 2) return null
+            val name = unescape(parts[0])
+            val uri = unescape(parts[1])
+            if (uri.isBlank()) return null
+            return LocalFolderBookmark(
+                treeUri = uri,
+                displayName = name.ifBlank { "Local Folder" }
+            )
+        }
+
+        internal fun escape(value: String): String = buildString {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '\t' -> append("\\t")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    else -> append(ch)
+                }
+            }
+        }
+
+        internal fun unescape(value: String): String = buildString {
+            var index = 0
+            while (index < value.length) {
+                val ch = value[index]
+                if (ch == '\\' && index + 1 < value.length) {
+                    index++
+                    when (value[index]) {
+                        't' -> append('\t')
+                        'n' -> append('\n')
+                        'r' -> append('\r')
+                        '\\' -> append('\\')
+                        else -> { append('\\'); append(value[index]) }
+                    }
+                } else {
+                    append(ch)
+                }
+                index++
+            }
+        }
+    }
+}
+
+/** One video file found inside a bookmarked SAF folder. */
+data class LocalMediaFile(
+    val uri: String,
+    val displayName: String,
+    /** Clean `Movie (Year)` / `Series · SxxExx` label from [ExternalIntentParser.parseMediaTitle]. */
+    val parsedTitle: String,
+    val sizeBytes: Long = 0L,
+    val lastModifiedMs: Long = 0L,
+    val mimeType: String = ""
+)
+
 /** A loaded page of discovery/search results plus the cursor for the page that follows it. */
 data class DiscoveryPage(
     val videos: List<DiscoveryVideo> = emptyList(),
