@@ -941,6 +941,33 @@ private fun MotionTuningContent(
         tag = "toggle_show_telemetry_hud"
     )
 
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = stringResource(R.string.label_skip_intro_fallback),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = "Quick-skip button when a video has no chapters",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(30, 60, 85, 90).forEach { seconds ->
+                FilterChip(
+                    selected = config.skipIntroFallbackSeconds == seconds,
+                    onClick = { onUpdateSvpConfig { it.copy(skipIntroFallbackSeconds = seconds) } },
+                    label = { Text("+${seconds}s") },
+                    colors = chipColors,
+                    modifier = Modifier.testTag("skip_intro_fallback_$seconds")
+                )
+            }
+        }
+    }
+
     LabSwitchRow(
         title = stringResource(R.string.label_split_compare),
         subtitle = stringResource(R.string.subtitle_split_compare),

@@ -4,10 +4,13 @@ import androidx.media3.common.MimeTypes
 import com.example.data.DiscoveryCategory
 import com.example.data.DiscoveryPage
 import com.example.data.DiscoveryVideo
+import com.example.data.MediaChapter
 import com.example.data.OnlineSubtitleResult
 import com.example.data.QualityOption
+import com.example.data.QueueMediaItem
 import com.example.data.ResolvedMedia
 import com.example.data.StreamSourceType
+import com.example.data.VideoPreviewFrameSet
 import com.example.data.YouTubeAudioTrackOption
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -20,6 +23,7 @@ import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.AudioStream
@@ -363,6 +367,30 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
         }
     }
 
+    /** Loads a YouTube playlist into queue items (up to [limit], default 100 entries). */
+    fun extractPlaylist(playlistUrl: String, limit: Int = 100): Result<List<QueueMediaItem>> = runCatching {
+        ensureInitialized()
+        val info = PlaylistInfo.getInfo(ServiceList.YouTube, playlistUrl)
+        info.relatedItems
+            .filterIsInstance<StreamInfoItem>()
+            .mapNotNull { item ->
+                val url = item.url ?: return@mapNotNull null
+                val videoId = extractVideoId(url) ?: return@mapNotNull null
+                QueueMediaItem(
+                    id = videoId,
+                    title = item.name?.takeIf { it.isNotBlank() } ?: "YouTube Video ($videoId)",
+                    url = "https://www.youtube.com/watch?v=$videoId",
+                    sourceType = StreamSourceType.YOUTUBE,
+                    subtitle = item.uploaderName.orEmpty(),
+                    thumbnailUrl = item.thumbnails.maxByOrNull { it.width }?.url
+                        ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                    isLocal = false
+                )
+            }
+            .distinctBy { it.url }
+            .take(limit)
+    }
+
     fun extract(videoId: String, originalUrl: String): Result<ResolvedMedia> {
         return runCatching {
             ensureInitialized()
@@ -583,6 +611,33 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
             val preferred = deduped.firstOrNull { it.height in 720..1080 }
                 ?: deduped.first()
 
+            val durationMs = info.duration.coerceAtLeast(0L) * 1_000L
+            val rawSegments = info.streamSegments.orEmpty()
+                .filter { it.startTimeSeconds >= 0 }
+                .sortedBy { it.startTimeSeconds }
+            val chapters = rawSegments.mapIndexed { idx, seg ->
+                val startMs = seg.startTimeSeconds * 1_000L
+                val nextStart = rawSegments.getOrNull(idx + 1)?.startTimeSeconds?.times(1_000L)
+                val endMs = (nextStart ?: durationMs).takeIf { it > startMs } ?: (startMs + 1_000L)
+                MediaChapter(
+                    startMs = startMs,
+                    endMs = endMs,
+                    title = seg.title?.takeIf { it.isNotBlank() } ?: "Chapter ${idx + 1}"
+                )
+            }
+            val previewFrameSet = info.previewFrames.orEmpty().firstOrNull()?.let { fs ->
+                val urls = fs.urls?.filter { it.isNotBlank() }.orEmpty()
+                if (urls.isEmpty()) null else VideoPreviewFrameSet(
+                    urls = urls,
+                    totalCount = fs.totalCount,
+                    framesPerPageX = fs.framesPerPageX,
+                    framesPerPageY = fs.framesPerPageY,
+                    frameWidth = fs.frameWidth,
+                    frameHeight = fs.frameHeight,
+                    durationPerFrameMs = fs.durationPerFrame
+                )
+            }
+
             ResolvedMedia(
                 title = title,
                 author = author,
@@ -598,7 +653,9 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
                 headers = preferred.headers,
                 audioHeaders = preferred.audioHeaders,
                 mimeType = preferred.mimeType,
-                reportedFps = preferred.fps.takeIf { it > 0 }?.toFloat() ?: 24f
+                reportedFps = preferred.fps.takeIf { it > 0 }?.toFloat() ?: 24f,
+                chapters = chapters,
+                previewFrames = previewFrameSet
             )
         }
     }

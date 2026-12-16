@@ -108,17 +108,27 @@ object AppUpdateChecker {
         }
     }
 
+    /** Request headers for the release check; manual checks bypass GitHub CDN cache. */
+    fun releaseRequestHeaders(currentVersion: String, forceRefresh: Boolean): Map<String, String> =
+        buildMap {
+            put("Accept", "application/vnd.github+json")
+            put("User-Agent", "FlowSync/$currentVersion")
+            if (forceRefresh) put("Cache-Control", "no-cache")
+        }
+
     /** Best-effort network check. Returns null when up to date, offline, or rate-limited. */
     suspend fun check(
         client: OkHttpClient,
-        currentVersion: String
+        currentVersion: String,
+        forceRefresh: Boolean = false
     ): AppUpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(RELEASES_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "FlowSync/$currentVersion")
-                .build()
+            for ((name, value) in releaseRequestHeaders(currentVersion, forceRefresh)) {
+                builder.header(name, value)
+            }
+            val request = builder.build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     Log.d(TAG, "Release check HTTP ${response.code}")

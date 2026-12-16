@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.provider.Settings
 import android.view.Surface
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,6 +76,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -91,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ChapterSkip
 import com.example.data.InterpolationTelemetry
 import com.example.data.LoopMode
 import com.example.data.MediaTrackOption
@@ -204,7 +207,8 @@ internal fun PlayerControlsOverlay(
     onSetLoopMode: (LoopMode) -> Unit,
     onMarkAbLoopStart: () -> Unit,
     onMarkAbLoopEnd: () -> Unit,
-    onClearAbLoop: () -> Unit
+    onClearAbLoop: () -> Unit,
+    onExportAbClip: (Int) -> Unit = {}
 ) {
     val media = uiState.currentMedia ?: return
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -416,27 +420,74 @@ internal fun PlayerControlsOverlay(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            Slider(
-                value = displayPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                onValueChange = {
-                    isScrubbing = true
-                    scrubPositionMs = it
-                },
-                onValueChangeFinished = {
-                    onSeekTo(scrubPositionMs.toLong())
-                    isScrubbing = false
-                },
-                valueRange = 0f..durationMs.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = CinemaOverlayInk,
-                    activeTrackColor = CinemaCyanAccent,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                ),
+            if (isScrubbing) {
+                val scrubChapter = ChapterSkip.currentChapter(uiState.chapters, scrubPositionMs.toLong())
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SeekPreviewPopup(media = media, positionMs = scrubPositionMs.toLong())
+                    if (!scrubChapter?.title.isNullOrBlank()) {
+                        Surface(
+                            color = CinemaOverlayGlass,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("scrub_chapter_title")
+                        ) {
+                            Text(
+                                text = scrubChapter!!.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaOverlayInk,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(28.dp)
-                    .testTag("playback_seek_slider")
-            )
+            ) {
+                Slider(
+                    value = displayPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = {
+                        isScrubbing = true
+                        scrubPositionMs = it
+                    },
+                    onValueChangeFinished = {
+                        onSeekTo(scrubPositionMs.toLong())
+                        isScrubbing = false
+                    },
+                    valueRange = 0f..durationMs.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = CinemaOverlayInk,
+                        activeTrackColor = CinemaCyanAccent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("playback_seek_slider")
+                )
+                if (uiState.chapters.isNotEmpty()) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val trackY = size.height - 3.dp.toPx()
+                        uiState.chapters.forEach { chapter ->
+                            val frac = (chapter.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            val x = frac * size.width
+                            drawLine(
+                                color = CinemaCyanAccent.copy(alpha = 0.85f),
+                                start = Offset(x, trackY - 4.dp.toPx()),
+                                end = Offset(x, trackY),
+                                strokeWidth = 1.8.dp.toPx()
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -834,6 +885,38 @@ internal fun PlayerControlsOverlay(
                                 },
                                 modifier = Modifier.testTag("loop_set_b_button")
                             )
+                            if (uiState.abLoopStartMs != null && uiState.abLoopEndMs != null &&
+                                uiState.abLoopEndMs > uiState.abLoopStartMs
+                            ) {
+                                val spanMs = (uiState.abLoopEndMs - uiState.abLoopStartMs).coerceAtLeast(0L)
+                                val cappedMs = spanMs.coerceAtMost(30_000L)
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(stringResource(R.string.menu_loop_export_clip_60))
+                                            Text(
+                                                text = "${cappedMs / 1000f}s${if (spanMs > 30_000L) " · capped at 30s" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showLoopMenu = false
+                                        onExportAbClip(60)
+                                    },
+                                    modifier = Modifier.testTag("loop_export_clip_60")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.menu_loop_export_clip_120)) },
+                                    onClick = {
+                                        showLoopMenu = false
+                                        onExportAbClip(120)
+                                    },
+                                    modifier = Modifier.testTag("loop_export_clip_120")
+                                )
+                            }
                             if (uiState.abLoopStartMs != null || uiState.abLoopEndMs != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.menu_loop_clear_ab)) },

@@ -10,12 +10,17 @@ import android.view.Surface
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -107,6 +112,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,8 +121,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -130,8 +139,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.AudioEnhancementConfig
+import com.example.data.ChapterSkip
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.LoopMode
@@ -155,8 +166,11 @@ import com.example.ui.theme.CinemaCyanAccent
 import com.example.ui.theme.CinemaSignalAccent
 import com.example.ui.theme.CinemaStageBlack
 import com.example.ui.theme.ForestSage
+import com.example.viewmodel.ClipExportUiState
 import com.example.viewmodel.FlowSyncUiState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -288,6 +302,19 @@ fun PlayerScreen(
     onRetryOrOpenHome: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
     onRefreshCurrentStream: () -> Unit = {},
+    onStopAndClosePlayback: () -> Unit = {},
+    onBeginSpeedBoost: () -> Unit = {},
+    onEndSpeedBoost: () -> Unit = {},
+    onSkipIntroTo: (Long) -> Unit = {},
+    onSkipFallbackIntro: () -> Unit = {},
+    onMinimizeToMiniPlayer: () -> Unit = {},
+    onExpandMiniPlayer: () -> Unit = {},
+    onExportAbClip: (Int) -> Unit = {},
+    onCancelClipExport: () -> Unit = {},
+    onDismissExportState: () -> Unit = {},
+    onDismissUpNext: () -> Unit = {},
+    miniPlayerMode: Boolean = false,
+    miniPlayerDockedAtEnd: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -314,6 +341,14 @@ fun PlayerScreen(
     var doubleTapSeekSide by remember { mutableIntStateOf(0) }
     var doubleTapSeekAccumulatedMs by remember { mutableLongStateOf(0L) }
     var doubleTapSeekSeq by remember { mutableIntStateOf(0) }
+
+    // Portrait drag-down minimize: the stage follows the finger, then eases/shrinks into the
+    // docked mini-player card before the tab switches.
+    val minimizeScope = rememberCoroutineScope()
+    var minimizeDragDy by remember { mutableFloatStateOf(0f) }
+    var isMinimizeCollapsing by remember { mutableStateOf(false) }
+    val minimizeCollapse = remember { Animatable(0f) }
+    var minimizeCancelJob by remember { mutableStateOf<Job?>(null) }
 
     BackHandler(enabled = uiState.isFullscreen) {
         onToggleFullscreen(false)
@@ -423,7 +458,7 @@ fun PlayerScreen(
             }
         }
 
-        val isEdgeToEdgeStage = isPip || (uiState.isFullscreen && (!orientationMismatch || orientationWaitTimedOut))
+        val isEdgeToEdgeStage = miniPlayerMode || isPip || (uiState.isFullscreen && (!orientationMismatch || orientationWaitTimedOut))
         val activeScaleMode = if (isPip) {
             VideoScaleMode.FIT
         } else if (uiState.isFullscreen) {
@@ -433,17 +468,27 @@ fun PlayerScreen(
         }
 
         val effectiveNavBottomDp = if (maxWidth >= 600.dp) navBottomDp else 0.dp
-        val stageBounds = computePlayerStageBounds(
-            totalWidthDp = maxWidth.value,
-            totalHeightDp = maxHeight.value,
-            statusTopDp = statusTopDp.value,
-            navBottomDp = effectiveNavBottomDp.value,
-            isFullscreen = isEdgeToEdgeStage,
-            isVerticalVideo = uiState.isVerticalVideo
-        )
+        val stageBounds = if (miniPlayerMode) {
+            PlayerStageBounds(
+                isLandscapeSplit = false,
+                stageWidthDp = maxWidth.value,
+                stageHeightDp = maxHeight.value,
+                consoleWidthDp = maxWidth.value,
+                consoleHeightDp = 0f
+            )
+        } else {
+            computePlayerStageBounds(
+                totalWidthDp = maxWidth.value,
+                totalHeightDp = maxHeight.value,
+                statusTopDp = statusTopDp.value,
+                navBottomDp = effectiveNavBottomDp.value,
+                isFullscreen = isEdgeToEdgeStage,
+                isVerticalVideo = uiState.isVerticalVideo
+            )
+        }
 
         val videoStageModifier = when {
-            isEdgeToEdgeStage -> {
+            miniPlayerMode || isEdgeToEdgeStage -> {
                 Modifier
                     .align(Alignment.TopStart)
                     .fillMaxSize()
@@ -464,12 +509,47 @@ fun PlayerScreen(
             }
         }
 
+        val maxHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
+        val contentWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         // Single persistent root Box keeps VideoStage / SvpPlayerSurface in slot 0 across
         // portrait, non-fullscreen landscape, and fullscreen transitions without tearing down GLSurfaceView.
         Box(modifier = Modifier.fillMaxSize()) {
-            // Child 0: Video Stage Container
+            // Child 0: Video Stage Container. Only this stage follows the drag-down minimize gesture;
+            // the Studio console and the rest of the player page stay put underneath.
             Box(
-                modifier = videoStageModifier.background(CinemaStageBlack)
+                modifier = videoStageModifier
+                    .zIndex(if (!uiState.isFullscreen && !isEdgeToEdgeStage) 1f else 0f)
+                    .graphicsLayer {
+                        if (!miniPlayerMode) {
+                            val dragPx = minimizeDragDy
+                            val dragProgress = (dragPx / 90.dp.toPx()).coerceIn(0f, 1f)
+                            val collapseProgress = if (isMinimizeCollapsing) minimizeCollapse.value else 0f
+                            val startScale = 1f - 0.12f * dragProgress
+                            val startTransY = dragPx * 0.55f
+                            // Full-collapse target: the stage rect lands on the mini-player video slot
+                            // (168x94dp, 10dp from the docked edge, 42dp above the content bottom =
+                            // 8dp bottom pad + 34dp ticker banner, flush with the banner) for a seamless handoff.
+                            val targetScale = if (size.width > 0f) {
+                                (168.dp.toPx() / size.width)
+                            } else {
+                                0.4f
+                            }
+                            val targetTransX = if (miniPlayerDockedAtEnd) {
+                                (contentWidthPx - 10.dp.toPx() - 168.dp.toPx()).coerceAtLeast(0f)
+                            } else {
+                                10.dp.toPx()
+                            }
+                            val targetTransY = (maxHeightPx - 8.dp.toPx() - 34.dp.toPx() -
+                                94.dp.toPx()) - statusTopDp.toPx()
+                            val sc = startScale + (targetScale - startScale) * collapseProgress
+                            scaleX = sc
+                            scaleY = sc
+                            translationX = targetTransX * collapseProgress
+                            translationY = startTransY + (targetTransY - startTransY) * collapseProgress
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        }
+                    }
+                    .background(CinemaStageBlack)
             ) {
                 SvpPlayerSurface(
                     config = config,
@@ -483,7 +563,7 @@ fun PlayerScreen(
                     sourceFrameRate = uiState.sourceFrameRate,
                     thermalTier = uiState.thermalTier,
                     hdrSource = uiState.isHdrSource,
-                    isPlaying = uiState.isPlaying,
+                    isPlaying = uiState.isPlaying && !uiState.isSpeedBoostActive,
                     streamResetToken = uiState.streamResetToken,
                     displayRefreshRates = displayRefreshRates,
                     maxDisplayHz = maxDisplayHz,
@@ -495,9 +575,11 @@ fun PlayerScreen(
                         onUpdateSvpConfig { it.copy(splitDividerRatio = ratio) }
                     },
                     onZoomPanChanged = onZoomPanChanged,
-                    gesturesEnabled = !uiState.isControlsLocked,
+                    gesturesEnabled = !uiState.isControlsLocked && !miniPlayerMode,
                     onSingleTap = {
-                        if (uiState.isControlsLocked) {
+                        if (miniPlayerMode) {
+                            onExpandMiniPlayer()
+                        } else if (uiState.isControlsLocked) {
                             // While locked a tap may only ever reveal the Unlock pill, never hide it
                             showUnlockButton = true
                         } else if (useLandscapeSidebar && activePanel != null) {
@@ -587,9 +669,57 @@ fun PlayerScreen(
                         isGestureSwiping = false
                         gestureHudSeq++
                     },
+                    onSpeedBoostStart = onBeginSpeedBoost,
+                    onSpeedBoostEnd = onEndSpeedBoost,
+                    onMinimizeGesture = {
+                        if (!miniPlayerMode && !uiState.isFullscreen && uiState.currentMedia != null &&
+                            !isMinimizeCollapsing
+                        ) {
+                            minimizeCancelJob?.cancel()
+                            isMinimizeCollapsing = true
+                            minimizeScope.launch {
+                                minimizeCollapse.snapTo(0f)
+                                minimizeCollapse.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(
+                                        durationMillis = 280,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                )
+                                onMinimizeToMiniPlayer()
+                                minimizeDragDy = 0f
+                                isMinimizeCollapsing = false
+                                minimizeCollapse.snapTo(0f)
+                            }
+                        }
+                    },
+                    onMinimizeDragUpdate = { dy ->
+                        if (!miniPlayerMode && !isMinimizeCollapsing) {
+                            minimizeCancelJob?.cancel()
+                            minimizeDragDy = dy.coerceAtLeast(0f)
+                        }
+                    },
+                    onMinimizeDragCancel = {
+                        if (!miniPlayerMode && !isMinimizeCollapsing) {
+                            minimizeCancelJob?.cancel()
+                            minimizeCancelJob = minimizeScope.launch {
+                                animate(
+                                    initialValue = minimizeDragDy,
+                                    targetValue = 0f,
+                                    animationSpec = tween(
+                                        durationMillis = 180,
+                                        easing = FastOutSlowInEasing
+                                    )
+                                ) { value, _ ->
+                                    minimizeDragDy = value
+                                }
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
 
+                if (!miniPlayerMode) {
                 // Split-Screen A/B Monitor Badges
                 if (!isPip && config.splitScreenCompare && media != null && !uiState.isResolving) {
                     Row(
@@ -904,6 +1034,71 @@ fun PlayerScreen(
                     }
                 }
 
+                // Long-press 2× speed boost pill
+                if (!isPip && uiState.isSpeedBoostActive && media != null) {
+                    SpeedBoostPill(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 14.dp)
+                    )
+                }
+
+                // Smart Skip Intro / configurable fallback quick-skip pill
+                if (!isPip && media != null && !uiState.isResolving && !uiState.isControlsLocked) {
+                    val chapterSuggestion = uiState.skipIntroSuggestion
+                    val fallbackTarget = if (chapterSuggestion == null) {
+                        ChapterSkip.fallbackTargetMs(
+                            fallbackSeconds = config.skipIntroFallbackSeconds,
+                            positionMs = uiState.positionMs,
+                            durationMs = uiState.durationMs,
+                            chapters = uiState.chapters
+                        )
+                    } else null
+                    if (chapterSuggestion != null) {
+                        SkipIntroPill(
+                            label = chapterSuggestion.label,
+                            onClick = { onSkipIntroTo(chapterSuggestion.targetMs) },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = 12.dp,
+                                    bottom = if (effectiveControlsVisible) 96.dp else 14.dp
+                                )
+                        )
+                    } else if (fallbackTarget != null) {
+                        SkipIntroPill(
+                            label = "Skip Intro",
+                            onClick = onSkipFallbackIntro,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = 12.dp,
+                                    bottom = if (effectiveControlsVisible) 96.dp else 14.dp
+                                )
+                        )
+                    }
+                }
+
+                // Netflix-style Up Next countdown in the final 10 seconds
+                val upNextCountdown = uiState.upNextCountdownSeconds
+                if (!isPip && upNextCountdown != null && media != null && !uiState.isControlsLocked) {
+                    val nextItem = uiState.upNextQueue.getOrNull(uiState.currentQueueIndex + 1)
+                    if (nextItem != null) {
+                        UpNextCountdownCard(
+                            title = nextItem.title,
+                            seconds = upNextCountdown,
+                            onPlayNow = onPlayNextInQueue,
+                            onCancel = onDismissUpNext,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = 12.dp,
+                                    bottom = if (effectiveControlsVisible) 104.dp else 28.dp
+                                )
+                        )
+                    }
+                }
+
                 // Interactive Cinema Playback Overlay Controls
                 AnimatedVisibility(
                     visible = !isPip && effectiveControlsVisible && media != null,
@@ -939,13 +1134,15 @@ fun PlayerScreen(
                         onSetLoopMode = onSetLoopMode,
                         onMarkAbLoopStart = onMarkAbLoopStart,
                         onMarkAbLoopEnd = onMarkAbLoopEnd,
-                        onClearAbLoop = onClearAbLoop
+                        onClearAbLoop = onClearAbLoop,
+                        onExportAbClip = onExportAbClip
                     )
+                }
                 }
             }
 
             // Child 1: Clean-Room Studio Console beside video in non-fullscreen Landscape, or below video in Portrait
-            if (!isEdgeToEdgeStage) {
+            if (!isEdgeToEdgeStage && !miniPlayerMode) {
                 val consoleModifier = if (stageBounds.isLandscapeSplit) {
                     Modifier
                         .align(Alignment.TopEnd)
@@ -976,7 +1173,7 @@ fun PlayerScreen(
             // frame instead of covering it with a bottom sheet, so the left ~60% stays previewable.
             val sidebarPanel = activePanel
             AnimatedVisibility(
-                visible = useLandscapeSidebar && sidebarPanel != null,
+                visible = !miniPlayerMode && useLandscapeSidebar && sidebarPanel != null,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
                 modifier = Modifier
@@ -986,7 +1183,7 @@ fun PlayerScreen(
             ) {
                 if (sidebarPanel != null) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                         shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                         modifier = Modifier
@@ -1155,7 +1352,7 @@ fun PlayerScreen(
 
             // Screen-lock Unlock affordance (single tap while locked re-reveals it)
             AnimatedVisibility(
-                visible = !isPip && media != null && uiState.isControlsLocked && showUnlockButton,
+                visible = !miniPlayerMode && !isPip && media != null && uiState.isControlsLocked && showUnlockButton,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.Center)
@@ -1195,7 +1392,7 @@ fun PlayerScreen(
     }
 
     // Portrait / non-fullscreen keep the bottom-sheet presentation; landscape fullscreen uses the sidebar.
-    val sheetPanel = if (useLandscapeSidebar || isPip) null else activePanel
+    val sheetPanel = if (useLandscapeSidebar || isPip || miniPlayerMode) null else activePanel
 
     // Portrait has no sidebar tabs, so the sheet carries its own Motion | Display switch.
     var tuneSection by remember { mutableStateOf(TuneSection.MOTION) }
@@ -1303,6 +1500,23 @@ fun PlayerScreen(
                     activePanel = null
                     onPlayShowcaseQueue()
                 }
+            )
+        }
+    }
+
+    val exportState = uiState.exportState
+    if (!miniPlayerMode && exportState !is ClipExportUiState.Idle) {
+        ModalBottomSheet(
+            onDismissRequest = {
+                if (exportState is ClipExportUiState.Running) onCancelClipExport() else onDismissExportState()
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ClipExportSheetContent(
+                state = exportState,
+                onCancel = onCancelClipExport,
+                onDismiss = onDismissExportState
             )
         }
     }

@@ -9,7 +9,11 @@ import com.example.data.DiscoveryPager
 import com.example.data.AudioEnhancementConfig
 import com.example.data.AudioPreset
 import com.example.data.BenchmarkGridResult
+import com.example.data.ChapterSkip
 import com.example.data.ColorLookPreset
+import com.example.data.MediaChapter
+import com.example.data.SkipSegmentKind
+import com.example.data.YouTubePlaylistUrls
 import com.example.data.ComputeBackend
 import com.example.data.GpuCapabilities
 import com.example.data.LoopMode
@@ -25,6 +29,7 @@ import com.example.data.VideoEnhanceConfig
 import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
 import com.example.engine.AmbientGlow
+import com.example.engine.ClipExportMath
 import com.example.engine.CpuMotionEstimator
 import com.example.engine.FlowSyncBenchmark
 import com.example.engine.PresentShaderKey
@@ -1493,6 +1498,103 @@ class FlowSyncCoreUnitTest {
         assertEquals(9, AmbientGlow.DOWNSAMPLE_H)
         assertEquals(0.15f, AmbientGlow.EMA_CURRENT_WEIGHT, 1e-6f)
     }
+    @Test
+    fun detectsChapterSkipIntroAndConfigurableFallback() {
+        val chapters = listOf(
+            MediaChapter(0L, 85_000L, "Intro"),
+            MediaChapter(85_000L, 120_000L, "Part A"),
+            MediaChapter(120_000L, 135_000L, "Credits")
+        )
+        assertEquals(SkipSegmentKind.INTRO, ChapterSkip.classifyTitle("Opening 1"))
+        assertEquals(SkipSegmentKind.INTRO, ChapterSkip.classifyTitle("OP"))
+        assertEquals(SkipSegmentKind.RECAP, ChapterSkip.classifyTitle("Recap"))
+        assertEquals(SkipSegmentKind.OUTRO, ChapterSkip.classifyTitle("ED"))
+        assertEquals(SkipSegmentKind.CREDITS, ChapterSkip.classifyTitle("Ending Credits"))
+        assertNull(ChapterSkip.classifyTitle("Operation Smile"))
+
+        val introSkip = ChapterSkip.detectChapterSkip(chapters, 10_000L)
+        assertEquals("Skip Intro", introSkip?.label)
+        assertEquals(85_000L, introSkip?.targetMs)
+        assertNull(ChapterSkip.detectChapterSkip(chapters, 100_000L))
+
+        val creditsSkip = ChapterSkip.detectChapterSkip(chapters, 125_000L)
+        assertEquals("Skip Credits", creditsSkip?.label)
+        assertEquals(135_000L, creditsSkip?.targetMs)
+
+        assertTrue(ChapterSkip.shouldOfferFallback(emptyList(), 60_000L))
+        assertEquals(85_000L, ChapterSkip.fallbackTargetMs(85, 5_000L, 120_000L, emptyList()))
+        assertEquals(30_000L, ChapterSkip.fallbackTargetMs(30, 5_000L, 120_000L, emptyList()))
+        assertNull(ChapterSkip.fallbackTargetMs(85, 90_000L, 120_000L, emptyList()))
+        assertNull(ChapterSkip.fallbackTargetMs(85, 5_000L, 120_000L, chapters))
+    }
+
+    @Test
+    fun detectsYouTubePlaylistUrlsAndWatchWithList() {
+        assertEquals(
+            "PL123abc",
+            YouTubePlaylistUrls.extractPlaylistId("https://www.youtube.com/playlist?list=PL123abc")
+        )
+        assertEquals(
+            "PL123abc",
+            YouTubePlaylistUrls.extractPlaylistId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123abc&index=2")
+        )
+        assertTrue(YouTubePlaylistUrls.isPlaylistOnlyUrl("https://www.youtube.com/playlist?list=PL123abc"))
+        assertFalse(
+            YouTubePlaylistUrls.isPlaylistOnlyUrl(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123abc"
+            )
+        )
+        assertNull(YouTubePlaylistUrls.extractPlaylistId("https://vimeo.com/123456"))
+        assertNull(YouTubePlaylistUrls.extractPlaylistId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertEquals(
+            "https://www.youtube.com/playlist?list=PL123abc",
+            YouTubePlaylistUrls.canonicalPlaylistUrl("PL123abc")
+        )
+    }
+
+    @Test
+    fun clipExporterScheduleCapAndPresetMath() {
+        val capped = ClipExportMath.validateRange(5_000L, 95_000L, 120_000L)
+        assertTrue(capped.valid)
+        assertTrue(capped.capped)
+        assertEquals(5_000L, capped.startMs)
+        assertEquals(35_000L, capped.endMs)
+        assertEquals(30_000L, capped.durationMs)
+
+        assertFalse(ClipExportMath.validateRange(1_000L, 1_200L).valid)
+        assertFalse(ClipExportMath.validateRange(5_000L, 4_000L).valid)
+
+        assertEquals(120, ClipExportMath.clampOutputFps(120))
+        assertEquals(60, ClipExportMath.clampOutputFps(30))
+        assertEquals(60, ClipExportMath.outputFrameCount(1_000L, 60))
+        assertEquals(120, ClipExportMath.outputFrameCount(1_000L, 120))
+
+        val schedule = ClipExportMath.frameSchedule(1_000L, 24f, 60)
+        assertEquals(60, schedule.size)
+        assertEquals(0L, schedule.first().presentationTimeUs)
+        assertTrue(schedule.zipWithNext().all { (a, b) -> b.presentationTimeUs > a.presentationTimeUs })
+        assertTrue(schedule.all { it.alpha in 0f..1f && it.sourceFrameIndex >= 0 })
+
+        assertTrue(ClipExportMath.videoBitrate(1920, 1080, 120) > ClipExportMath.videoBitrate(1280, 720, 60))
+        val preset = ClipExportMath.preset(1921, 1081, 120)
+        assertEquals(1920, preset.width)
+        assertEquals(1080, preset.height)
+        assertEquals(120, preset.outputFps)
+        assertEquals(50, ClipExportMath.progressPercent(5_000L, 10_000L))
+    }
+
+    @Test
+    fun manualUpdateCheckAddsNoCacheHeader() {
+        val manual = AppUpdateChecker.releaseRequestHeaders("1.8.0", forceRefresh = true)
+        assertEquals("no-cache", manual["Cache-Control"])
+        assertEquals("FlowSync/1.8.0", manual["User-Agent"])
+        assertEquals("application/vnd.github+json", manual["Accept"])
+
+        val automatic = AppUpdateChecker.releaseRequestHeaders("1.8.0", forceRefresh = false)
+        assertNull(automatic["Cache-Control"])
+        assertEquals("FlowSync/1.8.0", automatic["User-Agent"])
+    }
+
     @Test
     fun reResolvesExpiredYouTubeStreamsOnlyOnce() {
         // A YouTube HTTP 403 with budget left triggers one automatic fresh-URL resolve.

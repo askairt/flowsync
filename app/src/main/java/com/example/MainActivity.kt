@@ -363,7 +363,17 @@ class MainActivity : ComponentActivity() {
                     onPlayLocalFile = viewModel::playLocalFolderFile,
                     onPlayLocalFolder = viewModel::playLocalFolder,
                     onOpenUpdate = { showUpdateDialog = true },
-                    onCheckForUpdates = { viewModel.checkForUpdates(force = true) }
+                    onCheckForUpdates = { viewModel.checkForUpdates(force = true) },
+                    onBeginSpeedBoost = viewModel::beginSpeedBoost,
+                    onEndSpeedBoost = viewModel::endSpeedBoost,
+                    onSkipIntroTo = viewModel::skipIntroTo,
+                    onSkipFallbackIntro = viewModel::skipFallbackIntro,
+                    onMinimizeToMiniPlayer = viewModel::minimizeToMiniPlayer,
+                    onExpandMiniPlayer = viewModel::expandMiniPlayer,
+                    onExportAbClip = viewModel::exportAbLoopClip,
+                    onCancelClipExport = viewModel::cancelClipExport,
+                    onDismissExportState = viewModel::dismissExportState,
+                    onDismissUpNext = viewModel::dismissUpNextCountdown
                 )
 
                 val updateScope = rememberCoroutineScope()

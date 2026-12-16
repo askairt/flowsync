@@ -61,6 +61,7 @@ class PreferencesRepository(private val context: Context) {
         val LOCAL_FOLDER_BOOKMARKS = stringPreferencesKey("local_folder_bookmarks")
         val VIDEO_ENHANCE = stringPreferencesKey("video_enhance_config")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
+        val SKIP_INTRO_FALLBACK_SECONDS = intPreferencesKey("skip_intro_fallback_seconds")
     }
 
     val svpConfigFlow: Flow<SvpConfig> = context.flowSyncDataStore.data.map { prefs ->
@@ -111,7 +112,11 @@ class PreferencesRepository(private val context: Context) {
             audioEnhancement = AudioEnhancementConfig.decode(prefs[Keys.AUDIO_ENHANCEMENT])
                 ?: AudioEnhancementConfig(),
             videoEnhance = VideoEnhanceConfig.decode(prefs[Keys.VIDEO_ENHANCE])
-                ?: VideoEnhanceConfig()
+                ?: VideoEnhanceConfig(),
+            skipIntroFallbackSeconds = listOf(30, 60, 85, 90).let { allowed ->
+                val saved = prefs[Keys.SKIP_INTRO_FALLBACK_SECONDS] ?: 85
+                if (saved in allowed) saved else 85
+            }
         )
     }
 
@@ -195,6 +200,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SUB_BACKDROP_OPACITY] = subtitleStyle.backgroundAlpha
             prefs[Keys.AUDIO_ENHANCEMENT] = config.audioEnhancement.sanitized().encode()
             prefs[Keys.VIDEO_ENHANCE] = config.videoEnhance.sanitized().encode()
+            prefs[Keys.SKIP_INTRO_FALLBACK_SECONDS] = listOf(30, 60, 85, 90).let { allowed ->
+                config.skipIntroFallbackSeconds.takeIf { it in allowed } ?: 85
+            }
         }
     }
 

@@ -744,7 +744,9 @@ data class SvpConfig(
     val pictureTuning: PictureTuningConfig = PictureTuningConfig(),
     val videoEnhance: VideoEnhanceConfig = VideoEnhanceConfig(),
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
-    val audioEnhancement: AudioEnhancementConfig = AudioEnhancementConfig()
+    val audioEnhancement: AudioEnhancementConfig = AudioEnhancementConfig(),
+    /** Quick-skip mark used when a video has no chapter markers (30/60/85/90 s). */
+    val skipIntroFallbackSeconds: Int = 85
 )
 
 data class GpuCapabilities(
@@ -844,7 +846,9 @@ data class ResolvedMedia(
     val headers: Map<String, String> = emptyMap(),
     val audioHeaders: Map<String, String> = emptyMap(),
     val mimeType: String? = null,
-    val reportedFps: Float = 24f
+    val reportedFps: Float = 24f,
+    val chapters: List<MediaChapter> = emptyList(),
+    val previewFrames: VideoPreviewFrameSet? = null
 )
 
 data class RecentStreamItem(

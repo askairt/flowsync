@@ -51,10 +51,14 @@ import com.example.data.DiscoveryVideo
 import com.example.data.LocalFolderBookmark
 import com.example.data.LocalMediaFile
 import com.example.data.ExternalSubtitleConfig
+import com.example.data.ChapterSkip
 import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.LoopMode
+import com.example.data.MediaChapter
 import com.example.data.MediaTrackOption
+import com.example.data.SkipIntroSuggestion
+import com.example.data.YouTubePlaylistUrls
 import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
 import com.example.data.PictureTuningConfig
@@ -69,6 +73,11 @@ import com.example.data.SvpConfig
 import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
 import com.example.engine.AudioEnhancementController
+import com.example.engine.ClipExportMath
+import com.example.engine.ClipExportProgress
+import com.example.engine.ClipExportRequest
+import com.example.engine.ClipExportResult
+import com.example.engine.ClipExporter
 import com.example.engine.FlowSyncBenchmark
 import com.example.engine.ThermalThrottleTier
 import com.example.service.FlowSyncPlaybackService
@@ -76,8 +85,10 @@ import com.example.service.PlaybackBridge
 import com.example.service.PlaybackBridgeCallbacks
 import com.example.service.PlaybackBridgeState
 import com.example.stream.ExternalIntentParser
+import com.example.stream.CommunitySkipService
 import com.example.stream.ExternalStreamRequest
 import com.example.stream.LocalLibraryScanner
+import com.example.stream.LocalMediaMetadata
 import com.example.stream.NewPipeYouTubeExtractor
 import com.example.stream.OnlineSubtitleService
 import com.example.stream.StreamResolutionResult
@@ -100,6 +111,19 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 enum class AppTab { HOME, PLAYER, ENGINE }
+
+sealed interface ClipExportUiState {
+    data object Idle : ClipExportUiState
+    data class Running(
+        val progress: ClipExportProgress,
+        val outputFps: Int,
+        val startMs: Long,
+        val endMs: Long,
+        val title: String
+    ) : ClipExportUiState
+    data class Success(val result: ClipExportResult) : ClipExportUiState
+    data class Error(val message: String) : ClipExportUiState
+}
 
 data class FlowSyncUiState(
     val activeTab: AppTab = AppTab.HOME,
@@ -185,7 +209,15 @@ data class FlowSyncUiState(
     val benchmarkProgressLabel: String = "",
     val benchmarkProgress: Float = 0f,
     val benchmarkSummary: BenchmarkSummary? = null,
-    val resumedFromMs: Long? = null
+    val resumedFromMs: Long? = null,
+    val chapters: List<MediaChapter> = emptyList(),
+    val currentChapterTitle: String? = null,
+    val skipIntroSuggestion: SkipIntroSuggestion? = null,
+    val isSpeedBoostActive: Boolean = false,
+    val isUpNextDismissed: Boolean = false,
+    val upNextCountdownSeconds: Int? = null,
+    val exportState: ClipExportUiState = ClipExportUiState.Idle,
+    val isPlaylistLoading: Boolean = false
 ) {
     val hasPreviousInQueue: Boolean
         get() = currentQueueIndex > 0 && upNextQueue.isNotEmpty()
@@ -211,6 +243,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         preferencesRepository = preferencesRepo
     )
     private val localLibraryScanner = LocalLibraryScanner(appContext)
+    private val newPipeExtractor = NewPipeYouTubeExtractor(httpClient = okHttpClient)
     private val onlineSubtitleService = OnlineSubtitleService(httpClient = okHttpClient)
     private val audioEnhancement = AudioEnhancementController()
 
@@ -228,8 +261,15 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private var subtitleSyncJob: Job? = null
     private var embeddedCueDelayJob: Job? = null
     private var benchmarkJob: Job? = null
+    private var exportJob: Job? = null
+    private var playlistJob: Job? = null
+    private var communitySkipJob: Job? = null
     private var resumeToastJob: Job? = null
     private var saveConfigJob: Job? = null
+    private var speedBeforeBoost: Float = 1.0f
+    private var communitySkipStartMs: Long? = null
+    private var communitySkipEndMs: Long? = null
+    private val clipExporter by lazy { ClipExporter(appContext) }
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var updateCheckStarted = false
     private val failedStreamUrls = mutableSetOf<String>()
@@ -430,7 +470,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         if (_uiState.value.isCheckingForUpdates) return
         _uiState.update { it.copy(isCheckingForUpdates = true) }
         viewModelScope.launch {
-            val info = AppUpdateChecker.check(okHttpClient, BuildConfig.VERSION_NAME)
+            val info = AppUpdateChecker.check(okHttpClient, BuildConfig.VERSION_NAME, forceRefresh = force)
             Log.d(TAG, "update check: ${info?.latestVersion ?: "up to date"}")
             _uiState.update { it.copy(availableUpdate = info, isCheckingForUpdates = false) }
             if (force) {
@@ -545,7 +585,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                         player.play()
                         return
                     }
-                    if (st.svpConfig.autoPlayQueue && st.hasNextInQueue) {
+                    if (st.svpConfig.autoPlayQueue && st.hasNextInQueue && !st.isUpNextDismissed) {
                         playNextInQueue()
                     } else {
                         syncPlaybackBridge(startServiceIfNeeded = false)
@@ -851,6 +891,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                             bufferedPositionMs = buf
                         )
                     }
+                    updatePlaybackHints(pos, dur)
                     ticks++
                     if (ticks % 12 == 0 && player.isPlaying) {
                         persistCurrentProgressSnapshot()
@@ -858,6 +899,96 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 delay(250L)
+            }
+        }
+    }
+
+    private fun updatePlaybackHints(positionMs: Long, durationMs: Long) {
+        val st = _uiState.value
+        if (st.currentMedia == null) return
+        val chapterTitle = ChapterSkip.currentChapter(st.chapters, positionMs)?.title
+        val chapterSkip = ChapterSkip.detectChapterSkip(st.chapters, positionMs)
+        val communityStart = communitySkipStartMs
+        val communityEnd = communitySkipEndMs
+        val suggestion = chapterSkip ?: if (
+            communityStart != null && communityEnd != null &&
+            positionMs >= communityStart - 1_500L && positionMs < communityEnd &&
+            communityEnd - positionMs >= 1_000L
+        ) {
+            SkipIntroSuggestion(
+                label = "Skip Intro",
+                targetMs = communityEnd,
+                chapterTitle = "Community OP",
+                kind = com.example.data.SkipSegmentKind.INTRO
+            )
+        } else null
+
+        val remaining = durationMs - positionMs
+        val countdown = if (
+            !st.isUpNextDismissed &&
+            st.svpConfig.autoPlayQueue &&
+            st.hasNextInQueue &&
+            durationMs > 20_000L &&
+            remaining in 1L..10_000L
+        ) {
+            ((remaining + 999L) / 1_000L).toInt().coerceIn(1, 5)
+        } else null
+
+        if (
+            chapterTitle != st.currentChapterTitle ||
+            suggestion != st.skipIntroSuggestion ||
+            countdown != st.upNextCountdownSeconds
+        ) {
+            _uiState.update {
+                it.copy(
+                    currentChapterTitle = chapterTitle,
+                    skipIntroSuggestion = suggestion,
+                    upNextCountdownSeconds = countdown
+                )
+            }
+        }
+    }
+
+    private fun applyMediaExtras(media: ResolvedMedia) {
+        communitySkipStartMs = null
+        communitySkipEndMs = null
+        _uiState.update {
+            it.copy(
+                chapters = media.chapters,
+                currentChapterTitle = ChapterSkip.currentChapter(media.chapters, it.positionMs)?.title,
+                skipIntroSuggestion = null,
+                isUpNextDismissed = false,
+                upNextCountdownSeconds = null
+            )
+        }
+        if (media.sourceType == StreamSourceType.LOCAL_FILE) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val chapters = LocalMediaMetadata.extractChapters(appContext, Uri.parse(media.originalUrl))
+                if (chapters.isNotEmpty() && _uiState.value.currentMedia?.originalUrl == media.originalUrl) {
+                    _uiState.update { it.copy(chapters = chapters) }
+                }
+            }
+        } else if (media.chapters.isEmpty()) {
+            launchCommunitySkipLookup(media)
+        }
+    }
+
+    private fun launchCommunitySkipLookup(media: ResolvedMedia) {
+        communitySkipJob?.cancel()
+        val parsed = ExternalIntentParser.parseMediaTitle(media.title) ?: return
+        val season = parsed.season ?: return
+        val episode = parsed.episode ?: return
+        if (!parsed.isSeries) return
+        communitySkipJob = viewModelScope.launch {
+            val window = CommunitySkipService.fetchOpeningWindow(
+                client = okHttpClient,
+                seriesTitle = parsed.title,
+                season = season,
+                episode = episode
+            ) ?: return@launch
+            if (_uiState.value.currentMedia?.originalUrl == media.originalUrl) {
+                communitySkipStartMs = window.startMs
+                communitySkipEndMs = window.endMs
             }
         }
     }
@@ -907,13 +1038,35 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setTab(tab: AppTab) {
+        if (tab != AppTab.PLAYER && _uiState.value.isSpeedBoostActive) endSpeedBoost()
         _uiState.update {
             it.copy(
                 activeTab = tab,
                 isFullscreen = if (tab != AppTab.PLAYER) false else it.isFullscreen,
-                isControlsLocked = if (tab != AppTab.PLAYER) false else it.isControlsLocked
+                isControlsLocked = if (tab != AppTab.PLAYER) false else it.isControlsLocked,
+                isSpeedBoostActive = if (tab != AppTab.PLAYER) false else it.isSpeedBoostActive
             )
         }
+    }
+
+    /** Drag-down / mini button: shrink the live surface into Home's docked Now Playing strip. */
+    fun minimizeToMiniPlayer() {
+        endSpeedBoost()
+        _uiState.update {
+            it.copy(
+                activeTab = AppTab.HOME,
+                isFullscreen = false,
+                isControlsLocked = false
+            )
+        }
+    }
+
+    fun expandMiniPlayer() {
+        _uiState.update { it.copy(activeTab = AppTab.PLAYER) }
+    }
+
+    fun dismissUpNextCountdown() {
+        _uiState.update { it.copy(isUpNextDismissed = true, upNextCountdownSeconds = null) }
     }
 
     fun setFullscreen(fullscreen: Boolean) {
@@ -1205,6 +1358,14 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         persistCurrentProgressSnapshot()
         val ytId = YouTubeStreamResolver.extractYouTubeVideoId(trimmed)
         val isYt = ytId != null
+        val playlistId = YouTubePlaylistUrls.extractPlaylistId(trimmed)
+        if (playlistId != null && ytId == null) {
+            importYouTubePlaylistAndPlay(playlistId)
+            return
+        }
+        if (playlistId != null) {
+            importYouTubePlaylistInBackground(playlistId, preferredVideoUrl = "https://www.youtube.com/watch?v=$ytId")
+        }
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             _uiState.update {
@@ -1229,8 +1390,12 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     intentExternalSubtitles = initialSubtitles
                     val primarySub = initialSubtitles.firstOrNull()
                     val effectiveStartMs = resolveSavedResumePosition(media.originalUrl, startPositionMs)
-                    val matchedQueueIdx = _uiState.value.upNextQueue.indexOfFirst {
-                        it.url == media.originalUrl || it.url == trimmed
+                    val resolvedVideoId = YouTubeStreamResolver.extractYouTubeVideoId(media.originalUrl)
+                        ?: YouTubeStreamResolver.extractYouTubeVideoId(trimmed)
+                    val matchedQueueIdx = _uiState.value.upNextQueue.indexOfFirst { item ->
+                        item.url == media.originalUrl || item.url == trimmed ||
+                            (resolvedVideoId != null &&
+                                YouTubeStreamResolver.extractYouTubeVideoId(item.url) == resolvedVideoId)
                     }
                     _uiState.update {
                         it.copy(
@@ -1406,6 +1571,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     ) {
         viewModelScope.launch(Dispatchers.Main) {
             val player = exoPlayer ?: return@launch
+            applyMediaExtras(media)
             try {
                 val videoHeaders = media.headers.ifEmpty {
                     if (media.sourceType == StreamSourceType.YOUTUBE) {
@@ -1960,9 +2126,51 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
 
     fun setPlaybackSpeed(speed: Float) {
         viewModelScope.launch(Dispatchers.Main) {
-            exoPlayer?.playbackParameters = PlaybackParameters(speed)
+            val effective = if (_uiState.value.isSpeedBoostActive) 2.0f else speed
+            exoPlayer?.playbackParameters = PlaybackParameters(effective)
             _uiState.update { it.copy(playbackSpeed = speed) }
         }
+    }
+
+    // --- Long-press 2× speed boost ---
+
+    fun beginSpeedBoost() {
+        val st = _uiState.value
+        if (st.isSpeedBoostActive || st.currentMedia == null) return
+        speedBeforeBoost = st.playbackSpeed
+        viewModelScope.launch(Dispatchers.Main) {
+            exoPlayer?.playbackParameters = PlaybackParameters(2.0f)
+            _uiState.update { it.copy(isSpeedBoostActive = true) }
+        }
+    }
+
+    fun endSpeedBoost() {
+        val st = _uiState.value
+        if (!st.isSpeedBoostActive) return
+        val restore = speedBeforeBoost.takeIf { it in 0.25f..4f } ?: 1.0f
+        viewModelScope.launch(Dispatchers.Main) {
+            exoPlayer?.playbackParameters = PlaybackParameters(restore)
+            _uiState.update { it.copy(isSpeedBoostActive = false) }
+        }
+    }
+
+    // --- Smart Skip Intro ---
+
+    fun skipIntroTo(targetMs: Long) {
+        if (targetMs <= 0L) return
+        seekTo(targetMs)
+        _uiState.update { it.copy(skipIntroSuggestion = null) }
+    }
+
+    fun skipFallbackIntro() {
+        val st = _uiState.value
+        val target = ChapterSkip.fallbackTargetMs(
+            fallbackSeconds = st.svpConfig.skipIntroFallbackSeconds,
+            positionMs = st.positionMs,
+            durationMs = st.durationMs,
+            chapters = st.chapters
+        ) ?: return
+        skipIntroTo(target)
     }
 
     fun updateSvpConfig(transform: (SvpConfig) -> SvpConfig) {
@@ -2055,7 +2263,9 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 upNextQueue = items,
-                currentQueueIndex = safeIdx
+                currentQueueIndex = safeIdx,
+                isUpNextDismissed = false,
+                upNextCountdownSeconds = null
             )
         }
         openQueueItem(items[safeIdx])
@@ -2146,8 +2356,232 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         val st = _uiState.value
         if (!st.hasNextInQueue) return
         val nextIdx = st.currentQueueIndex + 1
-        _uiState.update { it.copy(currentQueueIndex = nextIdx) }
+        _uiState.update {
+            it.copy(
+                currentQueueIndex = nextIdx,
+                isUpNextDismissed = false,
+                upNextCountdownSeconds = null
+            )
+        }
         openQueueItem(st.upNextQueue[nextIdx])
+    }
+
+    // --- YouTube Playlist Import ---
+
+    private fun importYouTubePlaylistInBackground(playlistId: String, preferredVideoUrl: String? = null) {
+        playlistJob?.cancel()
+        playlistJob = viewModelScope.launch {
+            _uiState.update { it.copy(isPlaylistLoading = true) }
+            val url = YouTubePlaylistUrls.canonicalPlaylistUrl(playlistId)
+            val loaded = withContext(Dispatchers.IO) {
+                newPipeExtractor.extractPlaylist(url)
+            }
+            loaded.fold(
+                onSuccess = { items ->
+                    if (items.isNotEmpty()) {
+                        val st = _uiState.value
+                        val preferredIndex = items.indexOfFirst { item ->
+                            preferredVideoUrl != null && (
+                                item.url == preferredVideoUrl ||
+                                    YouTubeStreamResolver.extractYouTubeVideoId(item.url) ==
+                                    YouTubeStreamResolver.extractYouTubeVideoId(preferredVideoUrl)
+                                )
+                        }
+                        val currentVideoId = st.currentMedia?.let {
+                            YouTubeStreamResolver.extractYouTubeVideoId(it.originalUrl)
+                        }
+                        val currentIndex = when {
+                            preferredIndex >= 0 -> preferredIndex
+                            currentVideoId != null -> items.indexOfFirst { item ->
+                                YouTubeStreamResolver.extractYouTubeVideoId(item.url) == currentVideoId
+                            }
+                            else -> -1
+                        }
+                        _uiState.update {
+                            it.copy(
+                                upNextQueue = items,
+                                currentQueueIndex = currentIndex,
+                                isPlaylistLoading = false,
+                                sharedBannerMessage = "Imported ${items.size} videos from YouTube playlist"
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isPlaylistLoading = false,
+                                sharedBannerMessage = "YouTube playlist is empty or unavailable"
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isPlaylistLoading = false,
+                            errorMessage = "Playlist import failed: ${err.localizedMessage ?: "unknown error"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun importYouTubePlaylistAndPlay(playlistId: String) {
+        playlistJob?.cancel()
+        playlistJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeTab = AppTab.PLAYER,
+                    isResolving = true,
+                    resolvingMessage = "Importing YouTube playlist…",
+                    isPlaylistLoading = true,
+                    errorMessage = null
+                )
+            }
+            val url = YouTubePlaylistUrls.canonicalPlaylistUrl(playlistId)
+            val loaded = withContext(Dispatchers.IO) {
+                newPipeExtractor.extractPlaylist(url)
+            }
+            loaded.fold(
+                onSuccess = { items ->
+                    if (items.isEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                isResolving = false,
+                                isPlaylistLoading = false,
+                                resolvingMessage = "",
+                                errorMessage = "YouTube playlist is empty or unavailable."
+                            )
+                        }
+                        return@fold
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isResolving = false,
+                            isPlaylistLoading = false,
+                            resolvingMessage = "",
+                            sharedBannerMessage = "Imported ${items.size} videos from YouTube playlist"
+                        )
+                    }
+                    playQueue(items, 0)
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isResolving = false,
+                            isPlaylistLoading = false,
+                            resolvingMessage = "",
+                            errorMessage = "Playlist import failed: ${err.localizedMessage ?: "unknown error"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    // --- A–B Loop Clip Exporter ---
+
+    fun exportAbLoopClip(outputFps: Int) {
+        val st = _uiState.value
+        val media = st.currentMedia
+        if (media == null) {
+            _uiState.update { it.copy(exportState = ClipExportUiState.Error("No active video to export.")) }
+            return
+        }
+        val validation = ClipExportMath.validateRange(
+            startMs = st.abLoopStartMs ?: -1L,
+            endMs = st.abLoopEndMs ?: -1L,
+            durationMs = st.durationMs
+        )
+        if (!validation.valid) {
+            _uiState.update { it.copy(exportState = ClipExportUiState.Error(validation.message)) }
+            return
+        }
+        if (exportJob?.isActive == true) return
+        val fps = ClipExportMath.clampOutputFps(outputFps)
+        val sourceUri = if (media.sourceType == StreamSourceType.LOCAL_FILE) {
+            media.originalUrl
+        } else {
+            media.videoUrl
+        }
+        val headers = media.headers.ifEmpty {
+            if (media.sourceType == StreamSourceType.YOUTUBE) {
+                NewPipeYouTubeExtractor.buildHeadersForStreamUrl(media.videoUrl)
+            } else emptyMap()
+        }
+        val totalFrames = ClipExportMath.outputFrameCount(validation.durationMs, fps)
+        _uiState.update {
+            it.copy(
+                exportState = ClipExportUiState.Running(
+                    progress = ClipExportProgress(
+                        percent = 0,
+                        renderedFrames = 0,
+                        totalFrames = totalFrames,
+                        etaSeconds = 0,
+                        currentMs = 0L,
+                        totalMs = validation.durationMs
+                    ),
+                    outputFps = fps,
+                    startMs = validation.startMs,
+                    endMs = validation.endMs,
+                    title = media.title
+                )
+            )
+        }
+        val request = ClipExportRequest(
+            sourceUri = sourceUri,
+            headers = headers,
+            startMs = validation.startMs,
+            endMs = validation.endMs,
+            sourceFps = if (st.sourceFrameRate > 1f) st.sourceFrameRate else media.reportedFps,
+            outputFps = fps,
+            videoWidth = st.videoWidth,
+            videoHeight = st.videoHeight,
+            config = st.svpConfig,
+            titleHint = media.title
+        )
+        exportJob = viewModelScope.launch {
+            val result = clipExporter.export(request) { progress ->
+                _uiState.update { state ->
+                    val running = state.exportState as? ClipExportUiState.Running ?: return@update state
+                    state.copy(exportState = running.copy(progress = progress))
+                }
+            }
+            result.fold(
+                onSuccess = { exportResult ->
+                    _uiState.update {
+                        it.copy(exportState = ClipExportUiState.Success(exportResult))
+                    }
+                },
+                onFailure = { err ->
+                    if (err is kotlinx.coroutines.CancellationException) {
+                        _uiState.update { it.copy(exportState = ClipExportUiState.Idle) }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                exportState = ClipExportUiState.Error(
+                                    err.localizedMessage ?: "Clip export failed"
+                                )
+                            )
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelClipExport() {
+        exportJob?.cancel()
+        exportJob = null
+        _uiState.update { it.copy(exportState = ClipExportUiState.Idle) }
+    }
+
+    fun dismissExportState() {
+        if (_uiState.value.exportState is ClipExportUiState.Running) {
+            exportJob?.cancel()
+            exportJob = null
+        }
+        _uiState.update { it.copy(exportState = ClipExportUiState.Idle) }
     }
 
     fun playPreviousInQueue() {
@@ -2359,7 +2793,11 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     durationMs = 0L,
                     isControlsLocked = false,
                     abLoopStartMs = null,
-                    abLoopEndMs = null
+                    abLoopEndMs = null,
+                    chapters = emptyList(),
+                    currentChapterTitle = null,
+                    skipIntroSuggestion = null,
+                    upNextCountdownSeconds = null
                 )
             }
             syncPlaybackBridge(startServiceIfNeeded = false)
@@ -2422,6 +2860,9 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         subtitleSyncJob?.cancel()
         embeddedCueDelayJob?.cancel()
         benchmarkJob?.cancel()
+        exportJob?.cancel()
+        playlistJob?.cancel()
+        communitySkipJob?.cancel()
         resumeToastJob?.cancel()
         audioEnhancement.release()
         exoPlayer?.release()

@@ -2,8 +2,14 @@ package com.example.ui
 
 import android.view.Surface
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,10 +22,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Tune
@@ -41,23 +50,36 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.example.R
 import com.example.data.AppThemeMode
 import com.example.data.AudioEnhancementConfig
@@ -78,7 +100,8 @@ import com.example.data.SvpConfig
 import com.example.data.VideoScaleMode
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.FlowSyncUiState
-import coil.compose.AsyncImage
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private data class NavDestination(
     val tab: AppTab,
@@ -87,6 +110,13 @@ private data class NavDestination(
     val unselectedIcon: ImageVector,
     val tag: String
 )
+
+// Docked mini-player geometry (video card + compact ticker banner underneath).
+private val MINI_VIDEO_WIDTH = 168.dp
+private val MINI_VIDEO_HEIGHT = 94.dp
+private val MINI_BANNER_HEIGHT = 34.dp
+private val MINI_BOTTOM_PADDING = 8.dp
+private val MINI_SIDE_PADDING = 10.dp
 
 private val NAV_ITEMS = listOf(
     NavDestination(AppTab.HOME, R.string.nav_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
@@ -172,7 +202,17 @@ fun FlowSyncApp(
     onPlayLocalFile: (LocalMediaFile) -> Unit = {},
     onPlayLocalFolder: (List<LocalMediaFile>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = {}
+    onCheckForUpdates: () -> Unit = {},
+    onBeginSpeedBoost: () -> Unit = {},
+    onEndSpeedBoost: () -> Unit = {},
+    onSkipIntroTo: (Long) -> Unit = {},
+    onSkipFallbackIntro: () -> Unit = {},
+    onMinimizeToMiniPlayer: () -> Unit = {},
+    onExpandMiniPlayer: () -> Unit = {},
+    onExportAbClip: (Int) -> Unit = {},
+    onCancelClipExport: () -> Unit = {},
+    onDismissExportState: () -> Unit = {},
+    onDismissUpNext: () -> Unit = {}
 ) {
     // Handle back press on secondary tabs to return cleanly to Home
     BackHandler(enabled = !uiState.isFullscreen && !uiState.isInPictureInPicture && uiState.activeTab != AppTab.HOME) {
@@ -194,82 +234,43 @@ fun FlowSyncApp(
                 WindowInsets.safeDrawing
             },
             bottomBar = {
-                val showMiniBar = showChrome &&
-                    uiState.activeTab != AppTab.PLAYER &&
-                    uiState.currentMedia != null
-                if (showMiniBar || (showChrome && !useNavRail)) {
+                if (showChrome && !useNavRail) {
                     Column {
-                        if (showMiniBar) {
-                            val activeMedia = uiState.currentMedia
-                            if (activeMedia != null) {
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    confirmValueChange = { value ->
-                                        if (value == SwipeToDismissBoxValue.StartToEnd ||
-                                            value == SwipeToDismissBoxValue.EndToStart
-                                        ) {
-                                            onStopAndClosePlayback()
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
+                            NAV_ITEMS.forEach { item ->
+                                val selected = uiState.activeTab == item.tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { onSelectTab(item.tab) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(item.labelRes),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                    ),
+                                    modifier = Modifier.testTag(item.tag)
                                 )
-                                SwipeToDismissBox(
-                                    state = dismissState,
-                                    enableDismissFromStartToEnd = true,
-                                    enableDismissFromEndToStart = true,
-                                    backgroundContent = {},
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    NowPlayingMiniBar(
-                                        media = activeMedia,
-                                        isPlaying = uiState.isPlaying,
-                                        isBuffering = uiState.isBuffering,
-                                        onTogglePlayPause = onTogglePlayPause,
-                                        onOpenPlayer = { onSelectTab(AppTab.PLAYER) }
-                                    )
-                                }
-                            }
-                        }
-                        if (showChrome && !useNavRail) {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
-                            )
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 0.dp
-                            ) {
-                                NAV_ITEMS.forEach { item ->
-                                    val selected = uiState.activeTab == item.tab
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { onSelectTab(item.tab) },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = stringResource(item.labelRes)
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = stringResource(item.labelRes),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                                        ),
-                                        modifier = Modifier.testTag(item.tag)
-                                    )
-                                }
                             }
                         }
                     }
@@ -403,7 +404,18 @@ fun FlowSyncApp(
                             onPlayLocalFile = onPlayLocalFile,
                             onPlayLocalFolder = onPlayLocalFolder,
                             onOpenUpdate = onOpenUpdate,
-                            onCheckForUpdates = onCheckForUpdates
+                            onCheckForUpdates = onCheckForUpdates,
+                            onStopAndClosePlayback = onStopAndClosePlayback,
+                            onBeginSpeedBoost = onBeginSpeedBoost,
+                            onEndSpeedBoost = onEndSpeedBoost,
+                            onSkipIntroTo = onSkipIntroTo,
+                            onSkipFallbackIntro = onSkipFallbackIntro,
+                            onMinimizeToMiniPlayer = onMinimizeToMiniPlayer,
+                            onExpandMiniPlayer = onExpandMiniPlayer,
+                            onExportAbClip = onExportAbClip,
+                            onCancelClipExport = onCancelClipExport,
+                            onDismissExportState = onDismissExportState,
+                            onDismissUpNext = onDismissUpNext
                         )
                     }
                 }
@@ -497,35 +509,107 @@ private fun ActiveTabContent(
     onPlayLocalFile: (LocalMediaFile) -> Unit = {},
     onPlayLocalFolder: (List<LocalMediaFile>) -> Unit = {},
     onOpenUpdate: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = {}
+    onCheckForUpdates: () -> Unit = {},
+    onBeginSpeedBoost: () -> Unit = {},
+    onEndSpeedBoost: () -> Unit = {},
+    onSkipIntroTo: (Long) -> Unit = {},
+    onSkipFallbackIntro: () -> Unit = {},
+    onMinimizeToMiniPlayer: () -> Unit = {},
+    onExpandMiniPlayer: () -> Unit = {},
+    onExportAbClip: (Int) -> Unit = {},
+    onCancelClipExport: () -> Unit = {},
+    onDismissExportState: () -> Unit = {},
+    onDismissUpNext: () -> Unit = {}
 ) {
-    when (uiState.activeTab) {
-        AppTab.HOME -> HomeScreen(
-            uiState = uiState,
-            onUrlChange = onUrlChange,
-            onPlayUrl = onPlayUrl,
-            onPickLocalVideo = onPickLocalVideo,
-            onPickLocalPlaylist = onPickLocalPlaylist,
-            onDeleteRecent = onDeleteRecent,
-            onSetDiscoveryCategory = onSetDiscoveryCategory,
-            onToggleDiscovery = onToggleDiscovery,
-            onRefreshDiscovery = onRefreshDiscovery,
-            onOpenDiscoverySearch = onOpenDiscoverySearch,
-            onCloseDiscoverySearch = onCloseDiscoverySearch,
-            onDiscoveryQueryChange = onDiscoveryQueryChange,
-            onRunDiscoverySearch = onRunDiscoverySearch,
-            onNextDiscoveryPage = onNextDiscoveryPage,
-            onPreviousDiscoveryPage = onPreviousDiscoveryPage,
-            onAddLocalFolder = onAddLocalFolder,
-            onRemoveLocalFolder = onRemoveLocalFolder,
-            onSelectLocalFolder = onSelectLocalFolder,
-            onPlayLocalFile = onPlayLocalFile,
-            onPlayLocalFolder = onPlayLocalFolder,
-            onOpenUpdate = onOpenUpdate,
-            onOpenEngineLab = { onSelectTab(AppTab.ENGINE) },
-            onCycleThemeMode = { onSetThemeMode(uiState.themeMode.next()) }
+    val isMiniPlayerActive = uiState.activeTab != AppTab.PLAYER && uiState.currentMedia != null && !uiState.isFullscreen
+    var miniContainerSize by remember { mutableStateOf(IntSize.Zero) }
+    var miniOffsetX by remember { mutableFloatStateOf(0f) }
+    var miniDockAtEnd by rememberSaveable { mutableStateOf(false) }
+    var isMiniDragging by remember { mutableStateOf(false) }
+    val miniScope = rememberCoroutineScope()
+    var miniDockAnimJob by remember { mutableStateOf<Job?>(null) }
+    val density = LocalDensity.current
+    val miniSidePaddingPx = with(density) { MINI_SIDE_PADDING.toPx() }
+    val miniVideoWidthPx = with(density) { MINI_VIDEO_WIDTH.toPx() }
+    val maxDockXPx = (miniContainerSize.width - miniVideoWidthPx - miniSidePaddingPx * 2f)
+        .coerceAtLeast(0f)
+
+    fun settleMiniDock(dockAtEnd: Boolean) {
+        miniDockAtEnd = dockAtEnd
+        val target = if (dockAtEnd) maxDockXPx else 0f
+        miniDockAnimJob?.cancel()
+        miniDockAnimJob = miniScope.launch {
+            animate(
+                initialValue = miniOffsetX,
+                targetValue = target,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            ) { value, _ -> miniOffsetX = value }
+        }
+    }
+
+    LaunchedEffect(maxDockXPx, isMiniPlayerActive, miniDockAtEnd) {
+        if (!isMiniDragging && miniContainerSize.width > 0 && isMiniPlayerActive) {
+            val target = if (miniDockAtEnd) maxDockXPx else 0f
+            if (abs(miniOffsetX - target) > 0.5f) {
+                miniDockAnimJob?.cancel()
+                miniDockAnimJob = miniScope.launch {
+                    animate(
+                        initialValue = miniOffsetX,
+                        targetValue = target,
+                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                    ) { value, _ -> miniOffsetX = value }
+                }
+            }
+        }
+    }
+
+    val miniDockDragModifier = Modifier.pointerInput(maxDockXPx, isMiniPlayerActive) {
+        if (!isMiniPlayerActive) return@pointerInput
+        detectHorizontalDragGestures(
+            onDragStart = {
+                isMiniDragging = true
+                miniDockAnimJob?.cancel()
+            },
+            onHorizontalDrag = { change, dragAmount ->
+                change.consume()
+                miniOffsetX = (miniOffsetX + dragAmount).coerceIn(0f, maxDockXPx)
+            },
+            onDragCancel = {
+                isMiniDragging = false
+                settleMiniDock(miniOffsetX > maxDockXPx / 2f)
+            },
+            onDragEnd = {
+                isMiniDragging = false
+                settleMiniDock(miniOffsetX > maxDockXPx / 2f)
+            }
         )
-        AppTab.PLAYER -> PlayerScreen(
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { miniContainerSize = it }
+    ) {
+        // Child 0: persistent PlayerScreen / SvpPlayerSurface slot. It is always composed here so
+        // tab switches and the docked mini-player never dispose GLSurfaceView / MediaCodec surfaces.
+        val playerSlotModifier = when {
+            uiState.activeTab == AppTab.PLAYER -> Modifier.fillMaxSize()
+            isMiniPlayerActive -> Modifier
+                .zIndex(2f)
+                .align(Alignment.BottomStart)
+                .offset { IntOffset(miniOffsetX.roundToInt(), 0) }
+                .padding(
+                    start = MINI_SIDE_PADDING,
+                    bottom = MINI_BOTTOM_PADDING + MINI_BANNER_HEIGHT
+                )
+                .width(MINI_VIDEO_WIDTH)
+                .height(MINI_VIDEO_HEIGHT)
+                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                .testTag("mini_player_video")
+                .then(miniDockDragModifier)
+            else -> Modifier.size(1.dp)
+        }
+        PlayerScreen(
             uiState = uiState,
             displayRefreshRates = displayRefreshRates,
             maxDisplayHz = maxDisplayHz,
@@ -579,116 +663,198 @@ private fun ActiveTabContent(
                 onSelectTab(AppTab.HOME)
             },
             onOpenYouTubeVerify = onOpenYouTubeVerify,
-            onRefreshCurrentStream = onRefreshCurrentStream
+            onRefreshCurrentStream = onRefreshCurrentStream,
+            onStopAndClosePlayback = onStopAndClosePlayback,
+            onBeginSpeedBoost = onBeginSpeedBoost,
+            onEndSpeedBoost = onEndSpeedBoost,
+            onSkipIntroTo = onSkipIntroTo,
+            onSkipFallbackIntro = onSkipFallbackIntro,
+            onMinimizeToMiniPlayer = onMinimizeToMiniPlayer,
+            onExpandMiniPlayer = onExpandMiniPlayer,
+            onExportAbClip = onExportAbClip,
+            onCancelClipExport = onCancelClipExport,
+            onDismissExportState = onDismissExportState,
+            onDismissUpNext = onDismissUpNext,
+            miniPlayerMode = isMiniPlayerActive,
+            miniPlayerDockedAtEnd = miniDockAtEnd,
+            modifier = playerSlotModifier
         )
-        AppTab.ENGINE -> EngineLabScreen(
-            config = uiState.svpConfig,
-            capabilities = uiState.gpuCapabilities,
-            themeMode = uiState.themeMode,
-            isBenchmarkRunning = uiState.isBenchmarkRunning,
-            benchmarkProgressLabel = uiState.benchmarkProgressLabel,
-            benchmarkProgress = uiState.benchmarkProgress,
-            benchmarkSummary = uiState.benchmarkSummary,
-            onSetThemeMode = onSetThemeMode,
-            onUpdateConfig = onUpdateSvpConfig,
-            onRunBenchmark = onRunHardwareBenchmark,
-            onApplyBenchmarkRecommendation = onApplyBenchmarkRecommendation,
-            isCheckingForUpdates = uiState.isCheckingForUpdates,
-            availableUpdateVersion = uiState.availableUpdate?.latestVersion,
-            onCheckForUpdates = { onCheckForUpdates() }
-        )
+
+        // Child 1: active non-player tab content overlays the mini player dock area.
+        if (uiState.activeTab == AppTab.HOME) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                HomeScreen(
+                    uiState = uiState,
+                    onUrlChange = onUrlChange,
+                    onPlayUrl = onPlayUrl,
+                    onPickLocalVideo = onPickLocalVideo,
+                    onPickLocalPlaylist = onPickLocalPlaylist,
+                    onDeleteRecent = onDeleteRecent,
+                    onSetDiscoveryCategory = onSetDiscoveryCategory,
+                    onToggleDiscovery = onToggleDiscovery,
+                    onRefreshDiscovery = onRefreshDiscovery,
+                    onOpenDiscoverySearch = onOpenDiscoverySearch,
+                    onCloseDiscoverySearch = onCloseDiscoverySearch,
+                    onDiscoveryQueryChange = onDiscoveryQueryChange,
+                    onRunDiscoverySearch = onRunDiscoverySearch,
+                    onNextDiscoveryPage = onNextDiscoveryPage,
+                    onPreviousDiscoveryPage = onPreviousDiscoveryPage,
+                    onAddLocalFolder = onAddLocalFolder,
+                    onRemoveLocalFolder = onRemoveLocalFolder,
+                    onSelectLocalFolder = onSelectLocalFolder,
+                    onPlayLocalFile = onPlayLocalFile,
+                    onPlayLocalFolder = onPlayLocalFolder,
+                    onOpenUpdate = onOpenUpdate,
+                    onOpenEngineLab = { onSelectTab(AppTab.ENGINE) },
+                    onCycleThemeMode = { onSetThemeMode(uiState.themeMode.next()) }
+                )
+            }
+        }
+        if (uiState.activeTab == AppTab.ENGINE) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                EngineLabScreen(
+                    config = uiState.svpConfig,
+                    capabilities = uiState.gpuCapabilities,
+                    themeMode = uiState.themeMode,
+                    isBenchmarkRunning = uiState.isBenchmarkRunning,
+                    benchmarkProgressLabel = uiState.benchmarkProgressLabel,
+                    benchmarkProgress = uiState.benchmarkProgress,
+                    benchmarkSummary = uiState.benchmarkSummary,
+                    onSetThemeMode = onSetThemeMode,
+                    onUpdateConfig = onUpdateSvpConfig,
+                    onRunBenchmark = onRunHardwareBenchmark,
+                    onApplyBenchmarkRecommendation = onApplyBenchmarkRecommendation,
+                    isCheckingForUpdates = uiState.isCheckingForUpdates,
+                    availableUpdateVersion = uiState.availableUpdate?.latestVersion,
+                    onCheckForUpdates = { onCheckForUpdates() }
+                )
+            }
+        }
+
+        // Compact "Now playing" ticker banner sits directly below the docked mini-player video.
+        // Both follow the same dock offset so the pair can be dragged to the left or right edge.
+        if (isMiniPlayerActive) {
+            val activeMedia = uiState.currentMedia
+            UnifiedMiniPlayerBanner(
+                media = activeMedia,
+                isPlaying = uiState.isPlaying,
+                isBuffering = uiState.isBuffering,
+                onTogglePlayPause = onTogglePlayPause,
+                onStopAndClosePlayback = onStopAndClosePlayback,
+                onExpandMiniPlayer = onExpandMiniPlayer,
+                modifier = Modifier
+                    .zIndex(2f)
+                    .align(Alignment.BottomStart)
+                    .offset { IntOffset(miniOffsetX.roundToInt(), 0) }
+                    .padding(start = MINI_SIDE_PADDING, bottom = MINI_BOTTOM_PADDING)
+                    .width(MINI_VIDEO_WIDTH)
+                    .height(MINI_BANNER_HEIGHT)
+                    .then(miniDockDragModifier)
+            )
+        }
     }
 }
 
 /**
- * Slim "now playing" strip shown over Home / Studio Lab while something is loaded, so playback can
- * be paused or reopened without switching tabs first. Hidden on the Player tab and in fullscreen.
+ * Compact "Now playing" ticker banner shown directly below the docked mini-player video.
+ * Single-line marquee text scrolls the status + title like a ticker; play/pause and stop controls
+ * stay pinned on the right. Tapping expands back to the full Player tab; dragging docks the pair.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NowPlayingMiniBar(
+private fun UnifiedMiniPlayerBanner(
     media: ResolvedMedia,
     isPlaying: Boolean,
     isBuffering: Boolean,
     onTogglePlayPause: () -> Unit,
-    onStopAndClosePlayback: () -> Unit = {},
-    onOpenPlayer: () -> Unit,
+    onStopAndClosePlayback: () -> Unit,
+    onExpandMiniPlayer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val statusText = if (isBuffering) {
+        stringResource(R.string.label_now_playing_buffering)
+    } else {
+        stringResource(R.string.label_now_playing)
+    }
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         tonalElevation = 3.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 5.dp,
         modifier = modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenPlayer)
+            .clip(RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp))
+            .clickable(onClick = onExpandMiniPlayer)
             .testTag("now_playing_mini_bar")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 8.dp, end = 2.dp)
         ) {
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .width(48.dp)
-                    .height(27.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-            ) {
-                if (!media.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = media.thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isBuffering) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
                     )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "$statusText  ·  ${media.title}",
+                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.5.sp),
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .weight(1f)
+                    .basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        initialDelayMillis = 1400,
+                        repeatDelayMillis = 900,
+                        velocity = 26.dp
                     )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = media.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (isBuffering) {
-                        stringResource(R.string.label_now_playing_buffering)
-                    } else {
-                        stringResource(R.string.label_now_playing)
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
+                    .testTag("mini_bar_ticker")
+            )
             IconButton(
                 onClick = onTogglePlayPause,
-                modifier = Modifier.testTag("mini_bar_play_pause")
+                modifier = Modifier
+                    .size(28.dp)
+                    .testTag("mini_bar_play_pause")
             ) {
                 if (isBuffering) {
                     CircularProgressIndicator(
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(14.dp)
                     )
                 } else {
                     Icon(
                         imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = stringResource(R.string.cd_play_pause),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+            }
+            IconButton(
+                onClick = onStopAndClosePlayback,
+                modifier = Modifier
+                    .size(28.dp)
+                    .testTag("mini_player_close")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.action_close),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }

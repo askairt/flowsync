@@ -781,7 +781,7 @@ class SvpGlRenderer(
 
         decodedFrameCount++
 
-        if (decodedFrameCount >= 2L) {
+        if (decodedFrameCount >= 2L && isPlaybackPlaying) {
             if (useGpuFlow) {
                 // Two-level coarse-to-fine dense block matching (single direction only: the old
                 // bidirectional pyramid fusion is what shredded warps on Mali/Adreno).

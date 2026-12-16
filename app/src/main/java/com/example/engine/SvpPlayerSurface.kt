@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -45,7 +46,8 @@ private enum class SurfaceDragMode {
     ZOOM_PAN,
     SPLIT_DRAG,
     VOLUME_SWIPE,
-    BRIGHTNESS_SWIPE
+    BRIGHTNESS_SWIPE,
+    MINIMIZE_DRAG
 }
 
 @Composable
@@ -76,6 +78,11 @@ fun SvpPlayerSurface(
     onVerticalEdgeSwipeStart: (Boolean) -> Unit = {},
     onVerticalEdgeSwipeDelta: (Boolean, Float) -> Unit = { _, _ -> },
     onVerticalEdgeSwipeEnd: () -> Unit = {},
+    onSpeedBoostStart: () -> Unit = {},
+    onSpeedBoostEnd: () -> Unit = {},
+    onMinimizeGesture: () -> Unit = {},
+    onMinimizeDragUpdate: (Float) -> Unit = {},
+    onMinimizeDragCancel: () -> Unit = {},
     gesturesEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
@@ -99,6 +106,11 @@ fun SvpPlayerSurface(
     val latestEdgeSwipeStart = rememberUpdatedState(onVerticalEdgeSwipeStart)
     val latestEdgeSwipeDelta = rememberUpdatedState(onVerticalEdgeSwipeDelta)
     val latestEdgeSwipeEnd = rememberUpdatedState(onVerticalEdgeSwipeEnd)
+    val latestSpeedBoostStart = rememberUpdatedState(onSpeedBoostStart)
+    val latestSpeedBoostEnd = rememberUpdatedState(onSpeedBoostEnd)
+    val latestMinimizeGesture = rememberUpdatedState(onMinimizeGesture)
+    val latestMinimizeDragUpdate = rememberUpdatedState(onMinimizeDragUpdate)
+    val latestMinimizeDragCancel = rememberUpdatedState(onMinimizeDragCancel)
     val latestSplitDividerChanged = rememberUpdatedState(onSplitDividerChanged)
     val latestZoomPanChanged = rememberUpdatedState(onZoomPanChanged)
     val glViewRef = remember { AtomicReference<GLSurfaceView?>(null) }
@@ -375,6 +387,38 @@ fun SvpPlayerSurface(
                     }
                 )
             }
+            .pointerInput(Unit) {
+                // Hold anywhere on the fullscreen stage (when unlocked) for 2× speed boost.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = down.uptimeMillis
+                    var boosting = false
+                    var aborted = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val elapsed = change.uptimeMillis - downTime
+                            if (!boosting && !aborted && elapsed >= viewConfiguration.longPressTimeoutMillis) {
+                                if (latestFullscreen.value && latestGesturesEnabled.value) {
+                                    boosting = true
+                                    latestSpeedBoostStart.value()
+                                } else {
+                                    aborted = true
+                                }
+                            }
+                            if (boosting && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                boosting = false
+                                aborted = true
+                                latestSpeedBoostEnd.value()
+                            }
+                        }
+                    } finally {
+                        if (boosting) latestSpeedBoostEnd.value()
+                    }
+                }
+            }
     ) {
         Box(
             modifier = Modifier
@@ -389,6 +433,7 @@ fun SvpPlayerSurface(
                         var totalDrag = Offset.Zero
                         var dragMode = SurfaceDragMode.NONE
                         val touchSlop = viewConfiguration.touchSlop
+                        val minimizeDragDistancePx = 90.dp.toPx()
 
                         try {
                             do {
@@ -440,6 +485,15 @@ fun SvpPlayerSurface(
                                             when {
                                                 latestZoom.value > 1.02f -> {
                                                     dragMode = SurfaceDragMode.ZOOM_PAN
+                                                }
+                                                !latestFullscreen.value &&
+                                                    latestGesturesEnabled.value &&
+                                                    latestZoom.value <= 1.02f &&
+                                                    !splitEnabled &&
+                                                    totalDrag.y > 0f &&
+                                                    abs(totalDrag.y) > abs(totalDrag.x) * 1.4f -> {
+                                                    dragMode = SurfaceDragMode.MINIMIZE_DRAG
+                                                    latestMinimizeDragUpdate.value(totalDrag.y)
                                                 }
                                                 latestFullscreen.value &&
                                                     abs(totalDrag.y) > abs(totalDrag.x) * 1.25f &&
@@ -502,6 +556,11 @@ fun SvpPlayerSurface(
                                                 }
                                                 event.changes.forEach { it.consume() }
                                             }
+                                            SurfaceDragMode.MINIMIZE_DRAG -> {
+                                                totalDrag += panChange
+                                                latestMinimizeDragUpdate.value(totalDrag.y)
+                                                event.changes.forEach { it.consume() }
+                                            }
                                             SurfaceDragMode.NONE, SurfaceDragMode.PINCH_ZOOM -> Unit
                                         }
                                     }
@@ -512,6 +571,17 @@ fun SvpPlayerSurface(
                                 dragMode == SurfaceDragMode.BRIGHTNESS_SWIPE
                             ) {
                                 latestEdgeSwipeEnd.value()
+                            }
+                            if (dragMode == SurfaceDragMode.MINIMIZE_DRAG) {
+                                val committed = latestGesturesEnabled.value &&
+                                    (totalDrag.y > minimizeDragDistancePx ||
+                                        (totalDrag.y > touchSlop * 4f &&
+                                            abs(totalDrag.y) > abs(totalDrag.x) * 1.4f))
+                                if (committed) {
+                                    latestMinimizeGesture.value()
+                                } else {
+                                    latestMinimizeDragCancel.value()
+                                }
                             }
                         }
                     }

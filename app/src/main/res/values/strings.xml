@@ -131,6 +131,19 @@
     <string name="label_live_settings">LIVE SETTINGS</string>
     <string name="label_settings_preview_hint">Tune while you watch</string>
     <string name="cd_close_settings_sidebar">Close settings sidebar</string>
+    <string name="label_speed_boost_pill">2× Fast-Forward</string>
+    <string name="menu_loop_export_clip">Export A–B Clip (60/120 FPS)</string>
+    <string name="menu_loop_export_clip_60">Export A–B Clip · 60 FPS</string>
+    <string name="menu_loop_export_clip_120">Export A–B Clip · 120 FPS</string>
+    <string name="title_export_clip">Exporting A–B Clip</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_open">Open</string>
+    <string name="action_share">Share</string>
+    <string name="action_done">Done</string>
+    <string name="label_skip_intro_fallback">Fallback Skip Intro</string>
+    <string name="label_skip_intro_seconds">%1$ds</string>
+    <string name="action_minimize_player">Minimize to mini player</string>
+    <string name="label_chapter_prefix">Chapter: %1$s</string>
 
     <!-- Subtitle style -->
     <string name="label_subtitle_color">Text color</string>
