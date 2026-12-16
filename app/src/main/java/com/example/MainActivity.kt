@@ -343,6 +343,7 @@ class MainActivity : ComponentActivity() {
                     onMarkAbLoopEnd = viewModel::markAbLoopEnd,
                     onClearAbLoop = viewModel::clearAbLoop,
                     onOpenYouTubeVerify = viewModel::openYouTubeVerifyDialog,
+                    onRefreshCurrentStream = viewModel::refreshCurrentStream,
                     onDismissYouTubeVerify = viewModel::dismissYouTubeVerifyDialog,
                     onRetryAfterYouTubeVerify = viewModel::retryAfterYouTubeVerify,
                     onVerifyCapturedMedia = viewModel::verifyYouTubeCandidate,

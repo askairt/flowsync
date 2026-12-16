@@ -152,6 +152,7 @@ fun FlowSyncApp(
     onMarkAbLoopEnd: () -> Unit,
     onClearAbLoop: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
+    onRefreshCurrentStream: () -> Unit = {},
     onDismissYouTubeVerify: () -> Unit,
     onRetryAfterYouTubeVerify: () -> Unit,
     onVerifyCapturedMedia: suspend (ResolvedMedia) -> ResolvedMedia?,
@@ -386,6 +387,7 @@ fun FlowSyncApp(
                                 if (uiState.isFullscreen) onToggleFullscreen(false)
                                 onOpenYouTubeVerify()
                             },
+                            onRefreshCurrentStream = onRefreshCurrentStream,
                             onSetDiscoveryCategory = onSetDiscoveryCategory,
                             onToggleDiscovery = onToggleDiscovery,
                             onRefreshDiscovery = onRefreshDiscovery,
@@ -479,6 +481,7 @@ private fun ActiveTabContent(
     onMarkAbLoopEnd: () -> Unit,
     onClearAbLoop: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
+    onRefreshCurrentStream: () -> Unit = {},
     onSetDiscoveryCategory: (DiscoveryCategory) -> Unit = {},
     onToggleDiscovery: () -> Unit = {},
     onRefreshDiscovery: () -> Unit = {},
@@ -575,7 +578,8 @@ private fun ActiveTabContent(
                 if (uiState.isFullscreen) onToggleFullscreen(false)
                 onSelectTab(AppTab.HOME)
             },
-            onOpenYouTubeVerify = onOpenYouTubeVerify
+            onOpenYouTubeVerify = onOpenYouTubeVerify,
+            onRefreshCurrentStream = onRefreshCurrentStream
         )
         AppTab.ENGINE -> EngineLabScreen(
             config = uiState.svpConfig,

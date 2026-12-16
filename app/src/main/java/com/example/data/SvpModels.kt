@@ -175,6 +175,82 @@ data class PictureTuningConfig(
             sharpness < 0.01f
 }
 
+/** Spatial upscaler run inside the present shader (single fused pass, no extra FBO). */
+enum class UpscalerMode(val label: String) {
+    OFF("Off"),
+    CAS_SHARP("CAS Sharp"),
+    ANIME4K_LITE("Anime4K-lite")
+}
+
+/** Look-up-table-free grading looks evaluated per pixel in the present shader. */
+enum class ColorLookPreset(val label: String) {
+    NONE("Neutral"),
+    OLED_PUNCH("OLED Punch"),
+    ANIME_VIBRANT("Anime Vibrant"),
+    WARM_35MM("Warm 35mm"),
+    NIGHT_EYE_CARE("Night Eye-Care")
+}
+
+/**
+ * Visual enhancement settings layered on top of the picture grade: upscaler, 8-bit debanding,
+ * HDR tone-mapping, a cinema color look, and the ambient glow (Ambilight) backdrop.
+ */
+data class VideoEnhanceConfig(
+    val upscalerMode: UpscalerMode = UpscalerMode.OFF,
+    /** 0..1 strength shared by CAS Sharp / Anime4K-lite. */
+    val upscalerStrength: Float = 0.55f,
+    val debandEnabled: Boolean = false,
+    val colorLook: ColorLookPreset = ColorLookPreset.NONE,
+    /** Tone-map HDR10/HLG sources with ACES; the switch is the user's opt-in, activation is automatic. */
+    val hdrToneMapEnabled: Boolean = true,
+    val ambientGlowEnabled: Boolean = false,
+    val ambientGlowIntensity: Float = 0.65f
+) {
+    /** True when nothing beyond the default picture is being added. */
+    val isNeutral: Boolean
+        get() = upscalerMode == UpscalerMode.OFF &&
+            !debandEnabled &&
+            colorLook == ColorLookPreset.NONE &&
+            !ambientGlowEnabled
+
+    fun sanitized(): VideoEnhanceConfig = copy(
+        upscalerStrength = upscalerStrength.coerceIn(0f, 1f),
+        ambientGlowIntensity = ambientGlowIntensity.coerceIn(0f, 1f)
+    )
+
+    fun encode(): String = listOf(
+        upscalerMode.name,
+        upscalerStrength,
+        if (debandEnabled) 1 else 0,
+        colorLook.name,
+        if (hdrToneMapEnabled) 1 else 0,
+        if (ambientGlowEnabled) 1 else 0,
+        ambientGlowIntensity
+    ).joinToString(SEPARATOR)
+
+    companion object {
+        private const val SEPARATOR = "|"
+
+        /** Null for blank/corrupt payloads so the caller keeps defaults. */
+        fun decode(raw: String?): VideoEnhanceConfig? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split(SEPARATOR)
+            if (parts.size < 7) return null
+            return runCatching {
+                VideoEnhanceConfig(
+                    upscalerMode = UpscalerMode.entries.find { it.name == parts[0].trim() } ?: UpscalerMode.OFF,
+                    upscalerStrength = parts[1].trim().toFloat(),
+                    debandEnabled = parts[2].trim() == "1",
+                    colorLook = ColorLookPreset.entries.find { it.name == parts[3].trim() } ?: ColorLookPreset.NONE,
+                    hdrToneMapEnabled = parts[4].trim() == "1",
+                    ambientGlowEnabled = parts[5].trim() == "1",
+                    ambientGlowIntensity = parts[6].trim().toFloat()
+                ).sanitized()
+            }.getOrNull()
+        }
+    }
+}
+
 /**
  * Subtitle presentation. Rendered live by [com.example.ui.PlayerScreen]'s cue overlay and edited in
  * the Captions sheet / landscape sidebar.
@@ -666,6 +742,7 @@ data class SvpConfig(
     val backgroundAudioEnabled: Boolean = true,
     val autoPlayQueue: Boolean = true,
     val pictureTuning: PictureTuningConfig = PictureTuningConfig(),
+    val videoEnhance: VideoEnhanceConfig = VideoEnhanceConfig(),
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val audioEnhancement: AudioEnhancementConfig = AudioEnhancementConfig()
 )

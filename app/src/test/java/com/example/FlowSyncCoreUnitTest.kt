@@ -9,6 +9,7 @@ import com.example.data.DiscoveryPager
 import com.example.data.AudioEnhancementConfig
 import com.example.data.AudioPreset
 import com.example.data.BenchmarkGridResult
+import com.example.data.ColorLookPreset
 import com.example.data.ComputeBackend
 import com.example.data.GpuCapabilities
 import com.example.data.LoopMode
@@ -19,12 +20,18 @@ import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.SvpProfile
 import com.example.data.TargetFpsMode
+import com.example.data.UpscalerMode
+import com.example.data.VideoEnhanceConfig
 import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
+import com.example.engine.AmbientGlow
 import com.example.engine.CpuMotionEstimator
 import com.example.engine.FlowSyncBenchmark
-import com.example.engine.SvpGlRenderer
+import com.example.engine.PresentShaderKey
+import com.example.engine.PresentShaderSource
+import com.example.engine.ThermalPostFx
 import com.example.engine.ThermalThrottleTier
+import com.example.engine.SvpGlRenderer
 import com.example.data.LocalFolderBookmark
 import com.example.data.LocalMediaFile
 import com.example.stream.LocalMediaRules
@@ -32,6 +39,7 @@ import com.example.stream.NewPipeYouTubeExtractor
 import com.example.stream.OnlineSubtitleService
 import com.example.stream.SubtitleTimeShifter
 import com.example.stream.YouTubeStreamResolver
+import com.example.viewmodel.YouTubeStreamRecovery
 import com.example.viewmodel.FlowSyncViewModel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -1347,5 +1355,155 @@ class FlowSyncCoreUnitTest {
         assertEquals("", LocalMediaRules.formatSize(0L))
         assertEquals("2.0 GB", LocalMediaRules.formatSize(2L * 1024 * 1024 * 1024))
         assertTrue(LocalMediaRules.formatSize(5L * 1024 * 1024).endsWith("MB"))
+    }
+    @Test
+    fun clampsAndRoundTripsVideoEnhanceConfig() {
+        val wild = VideoEnhanceConfig(
+            upscalerMode = UpscalerMode.ANIME4K_LITE,
+            upscalerStrength = 4.2f,
+            debandEnabled = true,
+            colorLook = ColorLookPreset.NIGHT_EYE_CARE,
+            hdrToneMapEnabled = false,
+            ambientGlowEnabled = true,
+            ambientGlowIntensity = -3f
+        ).sanitized()
+        assertEquals(1f, wild.upscalerStrength, 1e-4f)
+        assertEquals(0f, wild.ambientGlowIntensity, 1e-4f)
+
+        val restored = VideoEnhanceConfig.decode(wild.encode())
+        assertEquals(wild, restored)
+        assertNull(VideoEnhanceConfig.decode(null))
+        assertNull(VideoEnhanceConfig.decode("garbage"))
+        assertNull(VideoEnhanceConfig.decode("OFF|0.5|1|NONE"))
+        // Unknown names fall back to the safe defaults instead of throwing.
+        val tolerant = VideoEnhanceConfig.decode("NOT_A_MODE|0.9|1|NOT_A_LOOK|1|0|0.4")
+        assertEquals(UpscalerMode.OFF, tolerant?.upscalerMode)
+        assertEquals(ColorLookPreset.NONE, tolerant?.colorLook)
+        assertTrue(tolerant?.debandEnabled == true)
+        assertFalse(tolerant?.isNeutral == true)
+
+        val neutral = VideoEnhanceConfig()
+        assertTrue(neutral.isNeutral)
+        assertFalse(neutral.copy(colorLook = ColorLookPreset.OLED_PUNCH).isNeutral)
+        assertFalse(neutral.copy(ambientGlowEnabled = true).isNeutral)
+    }
+
+    @Test
+    fun buildsPresentShaderVariantsAndDefines() {
+        val base = PresentShaderKey.BASE
+        assertTrue(base.isBase)
+        assertEquals("#define ENABLE_CAS 0", base.defines.lineSequence().first())
+
+        val cas = PresentShaderKey.forConfig(
+            VideoEnhanceConfig(upscalerMode = UpscalerMode.CAS_SHARP, upscalerStrength = 0.7f),
+            hdrSource = false
+        )
+        assertTrue(cas.useCas)
+        assertFalse(cas.useAnime4k)
+        assertFalse(cas.useHdrToneMap)
+        assertTrue(cas.defines.contains("#define ENABLE_CAS 1"))
+        assertTrue(cas.defines.contains("#define ENABLE_ANIME4K 0"))
+        assertTrue(cas.defines.contains("#define COLOR_LOOK_PRESET 0"))
+
+        val anime = PresentShaderKey.forConfig(
+            VideoEnhanceConfig(
+                upscalerMode = UpscalerMode.ANIME4K_LITE,
+                debandEnabled = true,
+                colorLook = ColorLookPreset.OLED_PUNCH,
+                hdrToneMapEnabled = true
+            ),
+            hdrSource = true
+        )
+        assertTrue(anime.useAnime4k)
+        assertTrue(anime.useDeband)
+        assertTrue(anime.useHdrToneMap)
+        assertEquals(ColorLookPreset.OLED_PUNCH, anime.colorLook)
+        assertTrue(anime.defines.contains("#define ENABLE_DEBAND 1"))
+        assertTrue(anime.defines.contains("#define ENABLE_HDR_TONEMAP 1"))
+        assertTrue(anime.defines.contains("#define COLOR_LOOK_PRESET ${ColorLookPreset.OLED_PUNCH.ordinal}"))
+
+        // HDR tone-map only activates for an actual HDR source, and the user switch can veto it.
+        assertFalse(
+            PresentShaderKey.forConfig(VideoEnhanceConfig(hdrToneMapEnabled = true), hdrSource = false)
+                .useHdrToneMap
+        )
+        assertFalse(
+            PresentShaderKey.forConfig(VideoEnhanceConfig(hdrToneMapEnabled = false), hdrSource = true)
+                .useHdrToneMap
+        )
+        // Upscaler modes are mutually exclusive in the key.
+        assertFalse(cas.useAnime4k && anime.useCas)
+
+        // Every combination gets its own cache id, and the source is the defines + base shader.
+        val keys = listOf(base, cas, anime, anime.copy(colorLook = ColorLookPreset.WARM_35MM))
+        assertEquals(keys.size, keys.map { it.variantId }.distinct().size)
+        val source = PresentShaderSource.fragmentSource(cas)
+        assertTrue(source.startsWith(cas.defines))
+        assertTrue(source.contains("applyEnhanceStage"))
+        assertTrue(source.contains("ENABLE_CAS"))
+    }
+
+    @Test
+    fun shedsPostFxUnderThermalPressure() {
+        val full = VideoEnhanceConfig(
+            upscalerMode = UpscalerMode.ANIME4K_LITE,
+            upscalerStrength = 0.8f,
+            debandEnabled = true,
+            colorLook = ColorLookPreset.WARM_35MM,
+            hdrToneMapEnabled = true,
+            ambientGlowEnabled = true,
+            ambientGlowIntensity = 0.7f
+        )
+
+        // No thermal pressure: everything the user picked runs.
+        assertEquals(full, ThermalPostFx.shed(full, ThermalThrottleTier.NONE))
+
+        // MODERATE: sheds Anime4K-lite, deband and ambilight first, keeps the cheap CAS path.
+        val moderate = ThermalPostFx.shed(full, ThermalThrottleTier.MODERATE)
+        assertEquals(UpscalerMode.OFF, moderate.upscalerMode)
+        assertFalse(moderate.debandEnabled)
+        assertFalse(moderate.ambientGlowEnabled)
+        assertEquals(ColorLookPreset.WARM_35MM, moderate.colorLook)
+        assertTrue(moderate.hdrToneMapEnabled)
+
+        val cas = full.copy(upscalerMode = UpscalerMode.CAS_SHARP)
+        assertEquals(UpscalerMode.CAS_SHARP, ThermalPostFx.shed(cas, ThermalThrottleTier.MODERATE).upscalerMode)
+
+        // SEVERE: no enhance upscaler at all, other cheap grades still survive.
+        val severe = ThermalPostFx.shed(cas, ThermalThrottleTier.SEVERE)
+        assertEquals(UpscalerMode.OFF, severe.upscalerMode)
+        assertFalse(severe.debandEnabled)
+        assertFalse(severe.ambientGlowEnabled)
+        assertEquals(ColorLookPreset.WARM_35MM, severe.colorLook)
+
+        assertTrue(ThermalThrottleTier.NONE.allowsPostEffects)
+        assertFalse(ThermalThrottleTier.MODERATE.allowsPostEffects)
+    }
+
+    @Test
+    fun rendersAmbilightOnlyForLetterboxedFitVideo() {
+        assertTrue(AmbientGlow.shouldRender(true, VideoScaleMode.FIT, 16f / 9f, 20f / 9f))
+        assertTrue(AmbientGlow.shouldRender(true, VideoScaleMode.FIT, 4f / 3f, 16f / 9f))
+        assertFalse(AmbientGlow.shouldRender(false, VideoScaleMode.FIT, 16f / 9f, 20f / 9f))
+        // Filling the screen (stretch/crop) or an aspect that already matches costs nothing.
+        assertFalse(AmbientGlow.shouldRender(true, VideoScaleMode.STRETCH, 16f / 9f, 20f / 9f))
+        assertFalse(AmbientGlow.shouldRender(true, VideoScaleMode.FIT, 16f / 9f, 16f / 9f + 0.01f))
+        assertFalse(AmbientGlow.shouldRender(true, VideoScaleMode.FIT, 0f, 1.7f))
+        assertEquals(16, AmbientGlow.DOWNSAMPLE_W)
+        assertEquals(9, AmbientGlow.DOWNSAMPLE_H)
+        assertEquals(0.15f, AmbientGlow.EMA_CURRENT_WEIGHT, 1e-6f)
+    }
+    @Test
+    fun reResolvesExpiredYouTubeStreamsOnlyOnce() {
+        // A YouTube HTTP 403 with budget left triggers one automatic fresh-URL resolve.
+        assertTrue(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.YOUTUBE, true, false, 0))
+        assertTrue(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.YOUTUBE, false, true, 0))
+        // Second failure in the same playback does not loop; the viewer sees the error + refresh.
+        assertFalse(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.YOUTUBE, true, false, 1))
+        // Other sources and other error classes are handled by their own recovery paths.
+        assertFalse(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.HLS, true, false, 0))
+        assertFalse(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.LOCAL_FILE, true, false, 0))
+        assertFalse(YouTubeStreamRecovery.shouldReResolve(null, true, false, 0))
+        assertFalse(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.YOUTUBE, false, false, 0))
     }
 }

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay10
@@ -62,6 +63,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1135,7 +1137,8 @@ internal fun EmptyVideoStageOverlay(
     errorMessage: String?,
     isYouTubeError: Boolean,
     onGoHome: () -> Unit,
-    onOpenYouTubeVerify: () -> Unit
+    onOpenYouTubeVerify: () -> Unit,
+    onRefreshStream: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -1194,6 +1197,24 @@ internal fun EmptyVideoStageOverlay(
                         modifier = Modifier.testTag("empty_stage_home_button")
                     ) {
                         Text("Browse Streams", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                // One-tap retry for a failed resolve: YouTube's bot-check / 403 is often transient
+                // (fresh visitor data or a different InnerTube client succeeds on the next try).
+                if (!errorMessage.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = onRefreshStream,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaOverlayInk),
+                        modifier = Modifier.testTag("empty_stage_refresh_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.action_refresh_stream), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

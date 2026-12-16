@@ -145,6 +145,8 @@ data class FlowSyncUiState(
     val localFolderFiles: List<LocalMediaFile> = emptyList(),
     val isScanningLocalFolder: Boolean = false,
     val localFolderError: String? = null,
+    /** True while the current video track is HDR10 (PQ) or HLG, so the ACES tone-map can engage. */
+    val isHdrSource: Boolean = false,
     /** Set when a newer GitHub release exists for this build. */
     val availableUpdate: AppUpdateInfo? = null,
     val isCheckingForUpdates: Boolean = false,
@@ -232,6 +234,8 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private var updateCheckStarted = false
     private val failedStreamUrls = mutableSetOf<String>()
     private var decoderRecoveryAttempts = 0
+    /** One automatic fresh-URL re-resolve per failed YouTube playback (see onPlayerError). */
+    private var youtubeReResolveAttempts = 0
     private var currentMediaHasExplicitTitle = false
     private var intentExternalSubtitles: List<ExternalSubtitleConfig> = emptyList()
 
@@ -627,6 +631,30 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
+                // Every quality from the current resolution is gone. googlevideo URLs are short-lived
+                // and can start returning 403 after a while (or the first byte probe passed while the
+                // real stream was already throttled), so re-resolve once for fresh URLs and resume
+                // where the viewer was instead of making them tap Verify / refresh by hand.
+                val isYtExpiredStream = current != null && YouTubeStreamRecovery.shouldReResolve(
+                    sourceType = current.sourceType,
+                    isHttpStatusError = isHttpStatusError,
+                    isIoUnspecifiedError = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    attemptsSoFar = youtubeReResolveAttempts
+                )
+                if (isYtExpiredStream) {
+                    youtubeReResolveAttempts++
+                    val resumePos = _uiState.value.positionMs.coerceAtLeast(0L)
+                    Log.d(TAG, "YouTube URLs rejected after resolve; re-resolving fresh links at $resumePos ms")
+                    failedStreamUrls.clear()
+                    openStreamUrl(
+                        rawUrl = current!!.originalUrl,
+                        customTitle = if (currentMediaHasExplicitTitle) current.title else null,
+                        startPositionMs = resumePos,
+                        hasExplicitTitle = currentMediaHasExplicitTitle
+                    )
+                    return
+                }
+
                 // Recover gracefully once from transient MediaCodec surface/rotation decode glitches
                 val isDecodeError = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
@@ -681,6 +709,11 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     .firstOrNull { it.isFinite() && it > 1f }
                     ?: 0f
                 applyDeclaredVideoFrameRate(declaredFps, "onTracksChanged")
+                tracks.groups.asSequence()
+                    .filter { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                    .mapNotNull { group -> runCatching { group.getTrackFormat(0) }.getOrNull() }
+                    .firstOrNull()
+                    ?.let(::applyHdrSource)
             }
 
             override fun onVideoInputFormatChanged(
@@ -691,12 +724,15 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 // Progressive MP4 streams usually carry no frame rate in the manifest; the container
                 // value only arrives with the first decoded input format.
                 applyDeclaredVideoFrameRate(format.frameRate, "onVideoInputFormatChanged")
+                applyHdrSource(format)
             }
 
             override fun onPlaybackStateChanged(
                 eventTime: AnalyticsListener.EventTime,
                 state: Int
             ) {
+                // A successful READY re-arms the one-shot YouTube refresh for any later stall.
+                if (state == Player.STATE_READY) youtubeReResolveAttempts = 0
                 val label = when (state) {
                     Player.STATE_IDLE -> "IDLE"
                     Player.STATE_BUFFERING -> "BUFFERING"
@@ -722,6 +758,22 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         })
         exoPlayer = player
         audioEnhancement.attach(player.audioSessionId, _uiState.value.svpConfig.audioEnhancement)
+    }
+
+    /**
+     * HDR10 (PQ) and HLG tracks get the ACES tone-map automatically, but only when the user's
+     * "Auto HDR Tone-Map" switch is on; SDR tracks always bypass it. Non-video formats (audio
+     * renders) are ignored so they cannot clear the flag mid-playback.
+     */
+    private fun applyHdrSource(format: androidx.media3.common.Format) {
+        val mime = format.sampleMimeType ?: return
+        if (!mime.startsWith("video/")) return
+        val transfer = format.colorInfo?.colorTransfer ?: -1
+        val isHdr = transfer == C.COLOR_TRANSFER_ST2084 || transfer == C.COLOR_TRANSFER_HLG
+        if (isHdr != _uiState.value.isHdrSource) {
+            Log.d(TAG, "HDR source=${isHdr} (colorTransfer=$transfer)")
+            _uiState.update { it.copy(isHdrSource = isHdr) }
+        }
     }
 
     private fun applyDeclaredVideoFrameRate(fps: Float, source: String) {
@@ -1112,6 +1164,30 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Manual "Refresh stream" action: re-resolves the current media for fresh URLs and resumes at
+     * the current position. Mainly useful for YouTube links whose googlevideo URLs expired.
+     */
+    fun refreshCurrentStream() {
+        val state = _uiState.value
+        val current = state.currentMedia
+        if (current?.sourceType == StreamSourceType.LOCAL_FILE) return
+        // A failed resolve has no currentMedia yet, so fall back to the URL that failed.
+        val rawUrl = current?.originalUrl?.takeIf { it.isNotBlank() }
+            ?: state.pendingYouTubeUrl?.takeIf { it.isNotBlank() }
+            ?: return
+        val resumePos = if (current != null) state.positionMs.coerceAtLeast(0L) else 0L
+        failedStreamUrls.clear()
+        youtubeReResolveAttempts = 0
+        Log.d(TAG, "Refreshing stream (${current?.sourceType ?: StreamSourceType.YOUTUBE}) at $resumePos ms")
+        openStreamUrl(
+            rawUrl = rawUrl,
+            customTitle = if (currentMediaHasExplicitTitle) current?.title else null,
+            startPositionMs = resumePos,
+            hasExplicitTitle = currentMediaHasExplicitTitle
+        )
+    }
+
     fun openStreamUrl(
         rawUrl: String,
         customTitle: String? = null,
@@ -1148,6 +1224,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     val media = result.media
                     failedStreamUrls.clear()
                     decoderRecoveryAttempts = 0
+                    youtubeReResolveAttempts = 0
                     currentMediaHasExplicitTitle = hasExplicitTitle || media.sourceType == StreamSourceType.YOUTUBE
                     intentExternalSubtitles = initialSubtitles
                     val primarySub = initialSubtitles.firstOrNull()

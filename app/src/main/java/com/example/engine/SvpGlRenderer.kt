@@ -16,6 +16,7 @@ import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.MotionVectorGrid
 import com.example.data.SvpConfig
+import com.example.data.VideoEnhanceConfig
 import com.example.data.TargetFpsMode
 import com.example.data.VideoScaleMode
 import kotlinx.coroutines.CoroutineScope
@@ -287,6 +288,24 @@ class SvpGlRenderer(
     private var cutMeanTex = 0
     private var progCutMean = 0
 
+    // v1.7.0 compile-time present-shader variants (keyed by PresentShaderKey.variantId) and the
+    // ambient glow (Ambilight) 16x9 ping-pong chain.
+    private val presentVariantPrograms = HashMap<String, Int>()
+    private val presentFlowTexSizeLocs = HashMap<Int, Int>()
+    private var progAmbientDownsample = 0
+    private var progAmbientPresent = 0
+    private var ambientFboA = 0
+    private var ambientTexA = 0
+    private var ambientFboB = 0
+    private var ambientTexB = 0
+    /** Which of the two 16x9 targets holds the newest EMA result. */
+    private var ambientNewestIsA = false
+    private var ambientHasFrame = false
+
+    /** True when ExoPlayer reported PQ (HDR10) / HLG transfer for the current video track. */
+    @Volatile private var hdrSourceDetected = false
+    private var lastAmbientActive = false
+
     // CPU motion estimation textures & buffers
     private var cpuLumaFbo = 0
     private var cpuLumaTex = 0
@@ -430,6 +449,7 @@ class SvpGlRenderer(
         compileAllPrograms()
         createOesTextureAndSurface()
         createFlowResources()
+        ensureAmbientResources()
         ensureFrameRingBuffers(videoWidth, videoHeight)
         evaluateGpuFlowHealth()
         drainGlErrors()
@@ -479,6 +499,16 @@ class SvpGlRenderer(
         progBlockMatchRefine = 0
         progMcfiPresent = 0
         presentFlowTexSizeLoc = -1
+        presentVariantPrograms.clear()
+        presentFlowTexSizeLocs.clear()
+        progAmbientDownsample = 0
+        progAmbientPresent = 0
+        ambientFboA = 0
+        ambientTexA = 0
+        ambientFboB = 0
+        ambientTexB = 0
+        ambientNewestIsA = false
+        ambientHasFrame = false
         frameFboW = 0
         frameFboH = 0
         frameFbos.fill(0)
@@ -582,10 +612,39 @@ class SvpGlRenderer(
         }
         val effectiveAlpha = if (!interpolationEnabled) 1.0f else rawAlpha
 
+        // v1.7.0: thermally shed the expensive post effects before they ever reach the shader.
+        val effectiveEnhance = ThermalPostFx.shed(cfg.videoEnhance, thermalTier)
+        val hdrSource = hdrSourceDetected && effectiveEnhance.hdrToneMapEnabled
+        val videoAspect = rawW.toFloat() / rawH.toFloat()
+        val viewAspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
+        val ambientActive = AmbientGlow.shouldRender(
+            enabled = effectiveEnhance.ambientGlowEnabled,
+            scaleMode = scaleMode,
+            videoAspect = videoAspect,
+            viewAspect = viewAspect
+        )
+        if (ambientActive != lastAmbientActive) {
+            lastAmbientActive = ambientActive
+            Log.d(
+                TAG,
+                "ambient=$ambientActive glow=${effectiveEnhance.ambientGlowEnabled} " +
+                    "mode=$scaleMode video=$videoAspect view=$viewAspect tier=$thermalTier"
+            )
+        }
+
         // 4. Present final Motion-Compensated Frame to Screen
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        if (decodedFrameCount > 0L && ambientActive) {
+            // 16x9 EMA downsample of the newest frame, drawn fullscreen behind the video quad. The
+            // video quad then covers the centre; only the letterbox bars show the glow.
+            drawAmbientGlow(
+                frameTex = frameTexs[currSlot],
+                intensity = effectiveEnhance.ambientGlowIntensity
+            )
+        }
 
         if (decodedFrameCount > 0L) {
             val prevSlot = 1 - currSlot
@@ -623,7 +682,9 @@ class SvpGlRenderer(
                 interpolationEnabled = interpolationEnabled,
                 sceneCut = sceneCutDetected,
                 activeIsGpu = activeIsGpu,
-                cfg = cfg
+                cfg = cfg,
+                enhance = effectiveEnhance,
+                hdrSource = hdrSource
             )
             if (interpolationEnabled && isPlaybackPlaying && rawAlpha in 0.05f..0.95f) {
                 totalInterpolatedFrames++
@@ -1057,10 +1118,16 @@ class SvpGlRenderer(
         interpolationEnabled: Boolean,
         sceneCut: Boolean,
         activeIsGpu: Boolean,
-        cfg: SvpConfig
+        cfg: SvpConfig,
+        enhance: VideoEnhanceConfig,
+        hdrSource: Boolean
     ) {
-        GLES20.glUseProgram(progMcfiPresent)
-        bindQuad(progMcfiPresent)
+        // Pick the compiled #define variant for this frame's active effects; a variant that failed
+        // to link already fell back to the base program.
+        val variantKey = PresentShaderKey.forConfig(enhance, hdrSource)
+        val program = presentProgramFor(variantKey)
+        GLES20.glUseProgram(program)
+        bindQuad(program)
 
         val (scaleX, scaleY) = computePresentAspectScale(
             videoWidth = videoWidth,
@@ -1077,34 +1144,35 @@ class SvpGlRenderer(
             panX = panOffsetX,
             panY = panOffsetY
         )
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(progMcfiPresent, "uAspectScale"), scaleX, scaleY)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uManualZoom"), zoom)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(progMcfiPresent, "uPanOffset"), clampedPanX, clampedPanY)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uAspectScale"), scaleX, scaleY)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uManualZoom"), zoom)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uPanOffset"), clampedPanX, clampedPanY)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, prevTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uPrevTex"), 0)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uPrevTex"), 0)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, currTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uCurrTex"), 1)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uCurrTex"), 1)
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, flowTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTex"), 2)
-        // Exact flow texture dimensions for the weighted 4-tap motion fetch (cached location).
-        if (presentFlowTexSizeLoc < 0) {
-            presentFlowTexSizeLoc = GLES20.glGetUniformLocation(progMcfiPresent, "uFlowTexSize")
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uFlowTex"), 2)
+        // Exact flow texture dimensions for the weighted 4-tap motion fetch (location cached per
+        // program handle, because each compiled variant has its own uniform table).
+        val flowTexSizeLoc = presentFlowTexSizeLocs.getOrPut(program) {
+            GLES20.glGetUniformLocation(program, "uFlowTexSize")
         }
         GLES20.glUniform2f(
-            presentFlowTexSizeLoc,
+            flowTexSizeLoc,
             flowTexWidth.coerceAtLeast(1).toFloat(),
             flowTexHeight.coerceAtLeast(1).toFloat()
         )
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, cutMeanTex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(progMcfiPresent, "uCutTex"), 3)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uCutTex"), 3)
         // CPU flow leaves the probe stale, so use an unreachable threshold there (mean |diff| <= 1).
         val cutThreshold = if (activeIsGpu) {
             (BASE_CUT_MEAN_THRESHOLD * (cfg.sceneChangeThreshold / DEFAULT_SCENE_CUT_THRESHOLD))
@@ -1112,7 +1180,7 @@ class SvpGlRenderer(
         } else {
             2.0f
         }
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uCutThreshold"), cutThreshold)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uCutThreshold"), cutThreshold)
 
         // The CPU estimator encodes both axes with one scalar, so broadcast it; the GPU path uses
         // its true per-axis range.
@@ -1121,47 +1189,47 @@ class SvpGlRenderer(
         val flowBias = if (activeIsGpu && useFp16Flow) 0.0f else 0.5f
         val flowScale = if (activeIsGpu && useFp16Flow) 1.0f else 0.5f
 
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uAlpha"), alpha)
-        GLES20.glUniform2f(GLES20.glGetUniformLocation(progMcfiPresent, "uMaxFlowUv"), maxFlowU, maxFlowV)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowBias"), flowBias)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uFlowScale"), flowScale)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uAlpha"), alpha)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uMaxFlowUv"), maxFlowU, maxFlowV)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFlowBias"), flowBias)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFlowScale"), flowScale)
         // Both the GPU block-match and the CPU estimator now produce a single forward flow whose .a
         // channel carries a divergence/occlusion measure, so the present pass uses the proven
         // CPU-style occlusion branch for both.
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uIsBidirGpuFlow"),
+            GLES20.glGetUniformLocation(program, "uIsBidirGpuFlow"),
             0f
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uArtifactMaskStrength"),
+            GLES20.glGetUniformLocation(program, "uArtifactMaskStrength"),
             cfg.artifactMasking.strength
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uBlendCurve"),
+            GLES20.glGetUniformLocation(program, "uBlendCurve"),
             cfg.motionSmoothness.coerceIn(0f, 1f)
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uShutterBlur"),
+            GLES20.glGetUniformLocation(program, "uShutterBlur"),
             if (cfg.filmShutterBlend) (0.42f * cfg.motionSmoothness.coerceIn(0.35f, 1f)) else 0.0f
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uInterpolationEnabled"),
+            GLES20.glGetUniformLocation(program, "uInterpolationEnabled"),
             if (interpolationEnabled) 1f else 0f
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uSceneCut"),
+            GLES20.glGetUniformLocation(program, "uSceneCut"),
             if (sceneCut) 1f else 0f
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uSplitCompare"),
+            GLES20.glGetUniformLocation(program, "uSplitCompare"),
             if (cfg.splitScreenCompare) 1f else 0f
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uSplitPos"),
+            GLES20.glGetUniformLocation(program, "uSplitPos"),
             cfg.splitDividerRatio.coerceIn(0.1f, 0.9f)
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uShowVectors"),
+            GLES20.glGetUniformLocation(program, "uShowVectors"),
             if (cfg.showMotionVectors) 1f else 0f
         )
         val gridCount = when (cfg.vectorGrid) {
@@ -1169,31 +1237,93 @@ class SvpGlRenderer(
             MotionVectorGrid.BALANCED_12PX -> 22f
             MotionVectorGrid.COARSE_16PX -> 16f
         }
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(progMcfiPresent, "uVectorGridCount"), gridCount)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uVectorGridCount"), gridCount)
 
         val pt = cfg.pictureTuning
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uPictureContrast"),
+            GLES20.glGetUniformLocation(program, "uPictureContrast"),
             pt.contrast.coerceIn(0.6f, 1.5f)
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uPictureSaturation"),
+            GLES20.glGetUniformLocation(program, "uPictureSaturation"),
             pt.saturation.coerceIn(0.0f, 1.8f)
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uPictureWarmth"),
+            GLES20.glGetUniformLocation(program, "uPictureWarmth"),
             pt.warmth.coerceIn(-1.0f, 1.0f)
         )
         GLES20.glUniform1f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uPictureSharpness"),
+            GLES20.glGetUniformLocation(program, "uPictureSharpness"),
             pt.sharpness.coerceIn(0.0f, 1.0f)
         )
         GLES20.glUniform2f(
-            GLES20.glGetUniformLocation(progMcfiPresent, "uVideoTexelSize"),
+            GLES20.glGetUniformLocation(program, "uVideoTexelSize"),
             1f / max(1, frameFboW),
             1f / max(1, frameFboH)
         )
 
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(program, "uEnhanceStrength"),
+            enhance.upscalerStrength.coerceIn(0f, 1f)
+        )
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+    }
+
+    /**
+     * Ambient glow: downsamples the newest decoded frame into a 16x9 RGBA target with a temporal
+     * EMA (0.85 * prev + 0.15 * curr), then stretches that glow across the viewport with a soft
+     * vignette. Two tiny FBOs ping-pong; the whole thing is two fullscreen quads at 16x9 and one
+     * full-viewport quad, which costs well under 0.15 ms and is skipped entirely when the video
+     * already fills the screen.
+     */
+    private fun drawAmbientGlow(frameTex: Int, intensity: Float) {
+        if (progAmbientDownsample == 0 || progAmbientPresent == 0) return
+        if (ambientFboA == 0 || ambientFboB == 0) ensureAmbientResources()
+        if (ambientFboA == 0 || ambientFboB == 0) return
+
+        val writeFbo = if (ambientNewestIsA) ambientFboB else ambientFboA
+        val writeTex = if (ambientNewestIsA) ambientTexB else ambientTexA
+        val readTex = if (ambientNewestIsA) ambientTexA else ambientTexB
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, writeFbo)
+        GLES20.glViewport(0, 0, AmbientGlow.DOWNSAMPLE_W, AmbientGlow.DOWNSAMPLE_H)
+        GLES20.glUseProgram(progAmbientDownsample)
+        bindQuad(progAmbientDownsample)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, frameTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progAmbientDownsample, "uFrameTex"), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, readTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progAmbientDownsample, "uPrevGlowTex"), 1)
+        // First frame after a start/reset snaps to the picture instead of fading in from black.
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(progAmbientDownsample, "uEmaCurrent"),
+            if (ambientHasFrame) AmbientGlow.EMA_CURRENT_WEIGHT else 1.0f
+        )
+        GLES20.glUniform2f(
+            GLES20.glGetUniformLocation(progAmbientDownsample, "uFrameTexel"),
+            1f / max(1, frameFboW),
+            1f / max(1, frameFboH)
+        )
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        ambientNewestIsA = !ambientNewestIsA
+        ambientHasFrame = true
+
+        // Draw the glow backdrop into the default framebuffer, underneath the video quad.
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
+        GLES20.glUseProgram(progAmbientPresent)
+        bindQuad(progAmbientPresent)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, writeTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progAmbientPresent, "uGlowTex"), 0)
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(progAmbientPresent, "uGlowIntensity"),
+            intensity.coerceIn(0f, 1f)
+        )
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
@@ -1405,6 +1535,11 @@ class SvpGlRenderer(
         thermalTier = tier
     }
 
+    /** Set from the player's input-format callback when the track is PQ (HDR10) or HLG. */
+    fun setHdrSource(isHdr: Boolean) {
+        hdrSourceDetected = isHdr
+    }
+
     private fun ensureFrameRingBuffers(w: Int, h: Int) {
         if (frameFbos[0] != 0) {
             GLES20.glDeleteFramebuffers(2, frameFbos, 0)
@@ -1460,7 +1595,72 @@ class SvpGlRenderer(
             OpticalFlowShaders.BLOCK_MATCH_REFINE_FS
         )
         progCutMean = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.CUT_MEAN_FS)
-        progMcfiPresent = linkProgram(OpticalFlowShaders.PRESENT_ASPECT_VS, OpticalFlowShaders.MCFI_WARP_PRESENT_FS)
+        // The base program is the all-off variant: it must go through the same #define preamble as
+        // every other variant, or the `#if ENABLE_*` blocks would see undefined identifiers.
+        progMcfiPresent = linkProgram(
+            OpticalFlowShaders.PRESENT_ASPECT_VS,
+            PresentShaderSource.fragmentSource(PresentShaderKey.BASE)
+        )
+        progAmbientDownsample = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.AMBIENT_DOWNSAMPLE_FS)
+        progAmbientPresent = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.AMBIENT_PRESENT_FS)
+        presentVariantPrograms.clear()
+        presentFlowTexSizeLocs.clear()
+        if (isProgramLinked(progMcfiPresent)) {
+            presentVariantPrograms[PresentShaderKey.BASE.variantId] = progMcfiPresent
+        }
+    }
+
+    /**
+     * Returns the present program for [key], compiling the `#define` variant on first use.
+     * A variant that fails to compile/link falls back to the base program, never to nothing.
+     */
+    private fun presentProgramFor(key: PresentShaderKey): Int {
+        if (key.isBase) return progMcfiPresent
+        return presentVariantPrograms.getOrPut(key.variantId) {
+            val program = linkProgramChecked(
+                OpticalFlowShaders.PRESENT_ASPECT_VS,
+                PresentShaderSource.fragmentSource(key)
+            )
+            if (program != 0) {
+                Log.d(TAG, "Present variant ${key.variantId} linked")
+                program
+            } else {
+                Log.w(TAG, "Present variant ${key.variantId} failed to link; falling back to base")
+                progMcfiPresent
+            }
+        }
+    }
+
+    /** Like [linkProgram] but returns 0 (and deletes the failed program) on a link failure. */
+    private fun linkProgramChecked(vsSource: String, fsSource: String): Int {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vsSource)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fsSource)
+        val program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vs)
+        GLES20.glAttachShader(program, fs)
+        GLES20.glLinkProgram(program)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(vs)
+        GLES20.glDeleteShader(fs)
+        if (status[0] == 0) {
+            Log.e(TAG, "Variant link failed: ${GLES20.glGetProgramInfoLog(program)}")
+            GLES20.glDeleteProgram(program)
+            return 0
+        }
+        return program
+    }
+
+    private fun ensureAmbientResources() {
+        if (ambientFboA != 0 && ambientFboB != 0) return
+        val a = createFboWithTexture(AmbientGlow.DOWNSAMPLE_W, AmbientGlow.DOWNSAMPLE_H, fp16 = false)
+        ambientFboA = a.first
+        ambientTexA = a.second
+        val b = createFboWithTexture(AmbientGlow.DOWNSAMPLE_W, AmbientGlow.DOWNSAMPLE_H, fp16 = false)
+        ambientFboB = b.first
+        ambientTexB = b.second
+        ambientNewestIsA = false
+        ambientHasFrame = false
     }
 
     private fun linkProgram(vsSource: String, fsSource: String): Int {

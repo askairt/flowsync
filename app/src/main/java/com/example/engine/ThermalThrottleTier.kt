@@ -1,5 +1,8 @@
 package com.example.engine
 
+import com.example.data.UpscalerMode
+import com.example.data.VideoEnhanceConfig
+
 /**
  * Device thermal pressure, mapped to the interpolation work the engine is allowed to do.
  *
@@ -11,16 +14,18 @@ enum class ThermalThrottleTier(
     /** Run the fine refinement level of the coarse-to-fine matcher. */
     val allowsFineLevel: Boolean,
     /** Frame interpolation (motion compensated synthesis) is permitted at all. */
-    val allowsInterpolation: Boolean
+    val allowsInterpolation: Boolean,
+    /** Expensive post-FX (Anime4K-lite, debanding, ambient glow) may run. */
+    val allowsPostEffects: Boolean
 ) {
     /** Full 2-level coarse-to-fine GPU flow. */
-    NONE("Full 2-level", allowsFineLevel = true, allowsInterpolation = true),
+    NONE("Full 2-level", allowsFineLevel = true, allowsInterpolation = true, allowsPostEffects = true),
 
     /** Coarse level only: the fine pass is skipped to cut GPU time roughly in half. */
-    MODERATE("Coarse flow only", allowsFineLevel = false, allowsInterpolation = true),
+    MODERATE("Coarse flow only", allowsFineLevel = false, allowsInterpolation = true, allowsPostEffects = false),
 
     /** Native passthrough: no flow, no interpolation, until the device cools down. */
-    SEVERE("Native passthrough", allowsFineLevel = false, allowsInterpolation = false);
+    SEVERE("Native passthrough", allowsFineLevel = false, allowsInterpolation = false, allowsPostEffects = false);
 
     companion object {
         // Mirrors PowerManager.THERMAL_STATUS_* without importing android.os.
@@ -40,5 +45,32 @@ enum class ThermalThrottleTier(
             // Unknown / future values must never silently disable interpolation.
             else -> NONE
         }
+    }
+}
+
+/**
+ * Decides which post-processing effects actually run under thermal pressure.
+ *
+ * The user's saved [VideoEnhanceConfig] is never rewritten: shedding is applied per frame on the way
+ * to the renderer, so the effects come back automatically once the device cools down.
+ */
+object ThermalPostFx {
+
+    /**
+     * MODERATE sheds the costly per-pixel work first (Anime4K-lite, debanding, ambient glow) while
+     * keeping the cheap CAS sharpener and colour look; SEVERE drops every enhance stage.
+     */
+    fun shed(config: VideoEnhanceConfig, tier: ThermalThrottleTier): VideoEnhanceConfig {
+        val clean = config.sanitized()
+        if (tier.allowsPostEffects) return clean
+        val shedHeavy = clean.copy(
+            upscalerMode = if (clean.upscalerMode == UpscalerMode.ANIME4K_LITE) UpscalerMode.OFF else clean.upscalerMode,
+            debandEnabled = false,
+            ambientGlowEnabled = false
+        )
+        if (tier.allowsInterpolation) return shedHeavy
+        // SEVERE: native passthrough only; keep the colour look and tone-map because they are a
+        // handful of ALU ops and dropping them would visibly change the picture mid-playback.
+        return shedHeavy.copy(upscalerMode = UpscalerMode.OFF)
     }
 }

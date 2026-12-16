@@ -128,8 +128,12 @@ object OpticalFlowShaders {
         uniform float uPictureWarmth;
         uniform float uPictureSharpness;
         uniform highp vec2 uVideoTexelSize;
+        // Shared strength (0..1) for the upscaler, deband and Anime4K-lite stages.
+        uniform mediump float uEnhanceStrength;
 
         varying highp vec2 vTexCoord;
+
+        const mediump vec3 LUMA_RGB = vec3(0.2126, 0.7152, 0.0722);
 
         mediump vec3 applyPictureGrade(mediump vec3 color, highp vec2 uv, bool usePrevForSharp) {
             mediump vec3 c = color;
@@ -164,6 +168,181 @@ object OpticalFlowShaders {
             c.r += uPictureWarmth * 0.085;
             c.g += uPictureWarmth * 0.015;
             c.b -= uPictureWarmth * 0.085;
+            return clamp(c, 0.0, 1.0);
+        }
+
+        // ---------------------------------------------------------------------------------------
+        // v1.7.0 fused enhance stage. Every variant below is selected at COMPILE time by the
+        // #define preamble (see PresentShaderKey), so a disabled effect costs zero instructions
+        // and every colour/deband/CAS/tone-map calculation runs in mediump (2x FP16 throughput).
+        // ---------------------------------------------------------------------------------------
+
+#if ENABLE_HDR_TONEMAP
+        // Narkowicz ACES filmic curve: expands HDR10 (PQ) / HLG highlights into a filmic shoulder
+        // instead of clipping them, with a little exposure headroom for HDR masters.
+        mediump vec3 hdrToneMap(mediump vec3 color) {
+            mediump vec3 x = max(color, vec3(0.0)) * 1.35;
+            mediump vec3 mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+            return clamp(mapped, 0.0, 1.0);
+        }
+#endif
+
+#if ENABLE_DEBAND
+        // 8-bit debanding: average the four diagonal neighbours of the nearest real frame, but only
+        // where the area is already flat (so real edges stay crisp), then add a sub-LSB hash dither
+        // to break the last visible contour.
+        mediump vec3 debandStage(mediump vec3 color, highp vec2 uv, bool usePrev) {
+            highp vec2 d = uVideoTexelSize * 1.5;
+            mediump vec3 n1;
+            mediump vec3 n2;
+            mediump vec3 n3;
+            mediump vec3 n4;
+            if (usePrev) {
+                n1 = texture2D(uPrevTex, clamp(uv + vec2(d.x, d.y), vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uPrevTex, clamp(uv + vec2(-d.x, d.y), vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uPrevTex, clamp(uv + vec2(d.x, -d.y), vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uPrevTex, clamp(uv + vec2(-d.x, -d.y), vec2(0.001), vec2(0.999))).rgb;
+            } else {
+                n1 = texture2D(uCurrTex, clamp(uv + vec2(d.x, d.y), vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uCurrTex, clamp(uv + vec2(-d.x, d.y), vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uCurrTex, clamp(uv + vec2(d.x, -d.y), vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uCurrTex, clamp(uv + vec2(-d.x, -d.y), vec2(0.001), vec2(0.999))).rgb;
+            }
+            mediump vec3 avg = (n1 + n2 + n3 + n4) * 0.25;
+            mediump float diff = dot(abs(color - avg), vec3(0.3333));
+            mediump float flatness = 1.0 - smoothstep(0.020, 0.085, diff);
+            mediump float strength = (0.45 + 0.55 * uEnhanceStrength) * flatness;
+            mediump vec3 blended = mix(color, avg, clamp(strength, 0.0, 0.85));
+            highp float hash = fract(sin(dot(floor(uv * 4096.0), vec2(12.9898, 78.233))) * 43758.5453);
+            blended += (hash - 0.5) * 0.008;
+            return clamp(blended, 0.0, 1.0);
+        }
+#endif
+
+#if ENABLE_CAS
+        // CAS Sharp (AMD contrast-adaptive sharpening): sharpen by the local high-pass difference
+        // and soft-limit the result to the min/max envelope of the 5-tap neighbourhood, so edges
+        // gain crispness without ringing or haloing.
+        mediump vec3 casSharpen(mediump vec3 color, highp vec2 uv, bool usePrev) {
+            highp vec2 dx = vec2(uVideoTexelSize.x, 0.0);
+            highp vec2 dy = vec2(0.0, uVideoTexelSize.y);
+            mediump vec3 n1;
+            mediump vec3 n2;
+            mediump vec3 n3;
+            mediump vec3 n4;
+            if (usePrev) {
+                n1 = texture2D(uPrevTex, clamp(uv + dx, vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uPrevTex, clamp(uv - dx, vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uPrevTex, clamp(uv + dy, vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uPrevTex, clamp(uv - dy, vec2(0.001), vec2(0.999))).rgb;
+            } else {
+                n1 = texture2D(uCurrTex, clamp(uv + dx, vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uCurrTex, clamp(uv - dx, vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uCurrTex, clamp(uv + dy, vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uCurrTex, clamp(uv - dy, vec2(0.001), vec2(0.999))).rgb;
+            }
+            mediump vec3 mn = min(min(min(n1, n2), min(n3, n4)), color);
+            mediump vec3 mx = max(max(max(n1, n2), max(n3, n4)), color);
+            mediump vec3 avg = (n1 + n2 + n3 + n4) * 0.25;
+            mediump vec3 detail = color - avg;
+            mediump float sharp = mix(0.18, 1.0, clamp(uEnhanceStrength, 0.0, 1.0));
+            mediump vec3 sharpened = color + detail * sharp;
+            return clamp(sharpened, mn - 0.035, mx + 0.035);
+        }
+#endif
+
+#if ENABLE_ANIME4K
+        // Anime4K-lite: 5-tap edge steepening. Where the local contrast says "drawn line", the
+        // bright side of the line is pushed brighter and the dark side darker, thinning strokes
+        // the way Anime4K's line-darkening passes do - without a CNN or an extra pass.
+        mediump vec3 anime4kLite(mediump vec3 color, highp vec2 uv, bool usePrev) {
+            highp vec2 dx = vec2(uVideoTexelSize.x, 0.0);
+            highp vec2 dy = vec2(0.0, uVideoTexelSize.y);
+            mediump vec3 n1;
+            mediump vec3 n2;
+            mediump vec3 n3;
+            mediump vec3 n4;
+            if (usePrev) {
+                n1 = texture2D(uPrevTex, clamp(uv + dx, vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uPrevTex, clamp(uv - dx, vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uPrevTex, clamp(uv + dy, vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uPrevTex, clamp(uv - dy, vec2(0.001), vec2(0.999))).rgb;
+            } else {
+                n1 = texture2D(uCurrTex, clamp(uv + dx, vec2(0.001), vec2(0.999))).rgb;
+                n2 = texture2D(uCurrTex, clamp(uv - dx, vec2(0.001), vec2(0.999))).rgb;
+                n3 = texture2D(uCurrTex, clamp(uv + dy, vec2(0.001), vec2(0.999))).rgb;
+                n4 = texture2D(uCurrTex, clamp(uv - dy, vec2(0.001), vec2(0.999))).rgb;
+            }
+            mediump float lc = dot(color, LUMA_RGB);
+            mediump float l1 = dot(n1, LUMA_RGB);
+            mediump float l2 = dot(n2, LUMA_RGB);
+            mediump float l3 = dot(n3, LUMA_RGB);
+            mediump float l4 = dot(n4, LUMA_RGB);
+            mediump float lmin = min(min(min(l1, l2), min(l3, l4)), lc);
+            mediump float lmax = max(max(max(l1, l2), max(l3, l4)), lc);
+            mediump float edge = smoothstep(0.035, 0.16, lmax - lmin);
+            mediump float strength = edge * mix(0.30, 1.0, clamp(uEnhanceStrength, 0.0, 1.0));
+            mediump vec3 result = color;
+            if (lc >= lmax - 0.002) {
+                result = mix(color, color * 1.16 + 0.015, strength);
+            } else if (lc <= lmin + 0.002) {
+                result = mix(color, color * 0.80, strength);
+            } else {
+                mediump float y = dot(color, LUMA_RGB);
+                result = mix(color, mix(vec3(y), color, 1.10), strength * 0.6);
+            }
+            return clamp(result, 0.0, 1.0);
+        }
+#endif
+
+#if COLOR_LOOK_PRESET > 0
+        mediump vec3 applyColorLook(mediump vec3 color) {
+            mediump vec3 c = color;
+#if COLOR_LOOK_PRESET == 1
+            // OLED Punch: deeper blacks, stronger contrast and saturation.
+            c = (c - 0.5) * 1.10 + 0.5;
+            mediump float y1 = dot(c, LUMA_RGB);
+            c = mix(vec3(y1), c, 1.16);
+            c = max(c - 0.006, vec3(0.0)) * 1.012;
+#elif COLOR_LOOK_PRESET == 2
+            // Anime Vibrant: punchy saturation, slightly firmer contrast.
+            mediump float y2 = dot(c, LUMA_RGB);
+            c = mix(vec3(y2), c, 1.32);
+            c = (c - 0.5) * 1.05 + 0.5;
+#elif COLOR_LOOK_PRESET == 3
+            // Warm 35mm: warm highlights, gently lifted blacks, filmic saturation.
+            mediump float y3 = dot(c, LUMA_RGB);
+            c = mix(vec3(y3), c, 0.94);
+            c = c * vec3(1.06, 1.01, 0.92) + vec3(0.022, 0.012, 0.0);
+            c = (c - 0.5) * 1.04 + 0.5;
+#elif COLOR_LOOK_PRESET == 4
+            // Night Eye-Care: warm, dimmed, low-blue for dark-room viewing.
+            mediump float y4 = dot(c, LUMA_RGB);
+            c = mix(vec3(y4), c, 0.82);
+            c = c * vec3(1.02, 0.93, 0.76) * 0.90;
+#endif
+            return clamp(c, 0.0, 1.0);
+        }
+#endif
+
+        // One call site for every enhancement: tone-map -> deband -> upscaler -> colour look.
+        mediump vec3 applyEnhanceStage(mediump vec3 color, highp vec2 uv, bool usePrev) {
+            mediump vec3 c = color;
+#if ENABLE_HDR_TONEMAP
+            c = hdrToneMap(c);
+#endif
+#if ENABLE_DEBAND
+            c = debandStage(c, uv, usePrev);
+#endif
+#if ENABLE_CAS
+            c = casSharpen(c, uv, usePrev);
+#endif
+#if ENABLE_ANIME4K
+            c = anime4kLite(c, uv, usePrev);
+#endif
+#if COLOR_LOOK_PRESET > 0
+            c = applyColorLook(c);
+#endif
             return clamp(c, 0.0, 1.0);
         }
 
@@ -257,23 +436,38 @@ object OpticalFlowShaders {
                 }
             }
 
+            // Native-frame bypass: when this VSync lands on a real decoded frame (alpha at either end
+            // of its interval), when interpolation is off, or when the frame is a scene cut, skip
+            // the flow fetch and the whole bidirectional warp and go straight to the enhance stage.
+            // At 2x cadence that removes the flow math from roughly half of all presented frames.
+            bool nativeFrame = uInterpolationEnabled < 0.5 ||
+                uSceneCut > 0.5 ||
+                uAlpha <= 0.02 ||
+                uAlpha >= 0.98;
+
+            if (nativeFrame) {
+                bool usePrev = uAlpha < 0.5;
+                mediump vec3 cutColor = usePrev ? rawPrev : rawCurr;
+                mediump vec3 gradedFrame = applyPictureGrade(cutColor, uv, usePrev);
+                gl_FragColor = vec4(applyEnhanceStage(gradedFrame, uv, usePrev), 1.0);
+                return;
+            }
+
             vec4 flowSample = sampleMotionWeighted(uv);
             // Confidence collapses to ~0 on a hard cut (and on very bad matches), which is a reliable
-            // per-pixel cue to fall back to real frames for both the GPU block-match and CPU flows.
+            // per-pixel cue to fall back to real frames for GPU and CPU flows alike.
             bool gpuSceneCut = flowSample.b < 0.02;
-
-            // Frame-level cut test. A per-pixel confidence test alone leaves the well-textured parts
-            // of a cut frame warped across the cut (half old / half new content = the classic
-            // "shredded" frame), so the GPU path also reads a 1x1 mean |prev-curr| luma probe and
-            // bails out for the WHOLE frame when it spikes.
+            // Frame-level cut test: a 1x1 mean |prev-curr| luma probe bails out for the WHOLE frame,
+            // so well-textured parts of a cut frame are not warped across the cut.
             mediump float frameCutMean = texture2D(uCutTex, vec2(0.5, 0.5)).r;
             bool globalSceneCut = frameCutMean > uCutThreshold;
 
-            // Native passthrough or crisp Scene Cut (prevents morphing smear across hard cuts)
-            if (uInterpolationEnabled < 0.5 || uSceneCut > 0.5 || gpuSceneCut || globalSceneCut) {
+            // Crisp scene-cut passthrough (prevents morphing smear across hard cuts)
+            if (gpuSceneCut || globalSceneCut) {
                 bool usePrev = uAlpha < 0.5;
                 mediump vec3 cutColor = usePrev ? rawPrev : rawCurr;
-                gl_FragColor = vec4(applyPictureGrade(cutColor, uv, usePrev), 1.0);
+                mediump vec3 gradedFrame = applyPictureGrade(cutColor, uv, usePrev);
+                gl_FragColor = vec4(applyEnhanceStage(gradedFrame, uv, usePrev), 1.0);
                 return;
             }
 
@@ -416,6 +610,8 @@ object OpticalFlowShaders {
 
             // Lightweight in-shader picture tuning (contrast, saturation, warmth, optional sharpening)
             finalColor = applyPictureGrade(finalColor, uv, shapedAlpha < 0.5);
+            // ...then the fused enhance stage (tone-map, deband, upscaler, colour look).
+            finalColor = applyEnhanceStage(finalColor, uv, shapedAlpha < 0.5);
 
             // Optional SVP Live Motion Vector Overlay
             if (uShowVectors > 0.5) {
@@ -792,6 +988,57 @@ object OpticalFlowShaders {
             }
             mediump float mean = acc / 16.0;
             gl_FragColor = vec4(mean, mean, mean, 1.0);
+        }
+    """
+
+    // v1.7.0 Ambient glow (Ambilight), pass 1: downsample the current frame to 16x9 and blend it
+    // with the previous glow (temporal EMA 0.85 * prev + 0.15 * curr) so hard cuts breathe instead
+    // of strobing. Sampling 9 taps per cell is plenty at this resolution; the whole pass is < 0.05 ms.
+    const val AMBIENT_DOWNSAMPLE_FS = """
+        precision mediump float;
+        uniform sampler2D uFrameTex;
+        uniform sampler2D uPrevGlowTex;
+        uniform mediump float uEmaCurrent;
+        uniform highp vec2 uFrameTexel;
+        varying highp vec2 vTexCoord;
+
+        void main() {
+            // 3x3 box around the cell centre (16x9 cells over the whole frame).
+            mediump vec3 acc = vec3(0.0);
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    highp vec2 p = clamp(
+                        vTexCoord + vec2(float(i) * uFrameTexel.x * 24.0, float(j) * uFrameTexel.y * 24.0),
+                        vec2(0.002),
+                        vec2(0.998)
+                    );
+                    acc += texture2D(uFrameTex, p).rgb;
+                }
+            }
+            mediump vec3 current = acc / 9.0;
+            mediump vec3 previous = texture2D(uPrevGlowTex, vTexCoord).rgb;
+            mediump vec3 mixed = previous * (1.0 - uEmaCurrent) + current * uEmaCurrent;
+            gl_FragColor = vec4(mixed, 1.0);
+        }
+    """
+
+    // v1.7.0 Ambient glow, pass 2: stretch the 16x9 glow over the whole viewport behind the video
+    // quad with a soft vignette falloff, so the letterbox bars pick up the picture's colour.
+    const val AMBIENT_PRESENT_FS = """
+        precision mediump float;
+        uniform sampler2D uGlowTex;
+        uniform mediump float uGlowIntensity;
+        varying highp vec2 vTexCoord;
+
+        void main() {
+            mediump vec3 glow = texture2D(uGlowTex, vTexCoord).rgb;
+            highp vec2 centered = vTexCoord - vec2(0.5);
+            mediump float falloff = 1.0 - smoothstep(0.28, 0.78, length(centered));
+            // Lift the glow so dim scenes still show a hint of colour, then scale by the user's
+            // intensity and the vignette.
+            mediump vec3 lifted = pow(max(glow, vec3(0.0)), vec3(0.8));
+            mediump vec3 outColor = lifted * falloff * uGlowIntensity * 0.9 + vec3(0.010, 0.012, 0.016);
+            gl_FragColor = vec4(clamp(outColor, 0.0, 1.0), 1.0);
         }
     """
 }

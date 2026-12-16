@@ -154,6 +154,11 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
             trackId: String?
         ): Boolean = audioTrackPriority(trackType, trackName, trackId) >= 3
 
+        /** Remembers the exact User-Agent for an InnerTube client name so googlevideo URLs match it. */
+        fun registerClientUserAgent(clientName: String, userAgent: String) {
+            capturedClientUserAgents[clientName.uppercase()] = userAgent
+        }
+
         fun isBotCheckOrSignInError(throwable: Throwable?): Boolean {
             var cur: Throwable? = throwable
             while (cur != null) {

@@ -59,6 +59,7 @@ class PreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
         val RECENT_STREAMS = stringPreferencesKey("recent_streams_json")
         val LOCAL_FOLDER_BOOKMARKS = stringPreferencesKey("local_folder_bookmarks")
+        val VIDEO_ENHANCE = stringPreferencesKey("video_enhance_config")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
     }
 
@@ -108,7 +109,9 @@ class PreferencesRepository(private val context: Context) {
                     backgroundAlpha = (prefs[Keys.SUB_BACKDROP_OPACITY] ?: 0.80f)
                 ).clamped(),
             audioEnhancement = AudioEnhancementConfig.decode(prefs[Keys.AUDIO_ENHANCEMENT])
-                ?: AudioEnhancementConfig()
+                ?: AudioEnhancementConfig(),
+            videoEnhance = VideoEnhanceConfig.decode(prefs[Keys.VIDEO_ENHANCE])
+                ?: VideoEnhanceConfig()
         )
     }
 
@@ -191,6 +194,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SUB_BOTTOM_DP] = subtitleStyle.bottomPaddingDp
             prefs[Keys.SUB_BACKDROP_OPACITY] = subtitleStyle.backgroundAlpha
             prefs[Keys.AUDIO_ENHANCEMENT] = config.audioEnhancement.sanitized().encode()
+            prefs[Keys.VIDEO_ENHANCE] = config.videoEnhance.sanitized().encode()
         }
     }
 

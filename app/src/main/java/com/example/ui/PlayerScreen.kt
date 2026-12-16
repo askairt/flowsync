@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -168,6 +169,7 @@ internal enum class GestureHudType {
 /** Panels rendered either as a bottom sheet (portrait) or a right-hand sidebar (landscape fullscreen). */
 private enum class PlayerPanel(val label: String) {
     SVP_TUNE("Motion"),
+    VISUAL("Display"),
     AUDIO("Audio"),
     CAPTIONS("Captions"),
     ONLINE_SUBTITLES("Online"),
@@ -285,6 +287,7 @@ fun PlayerScreen(
     onClearAbLoop: () -> Unit,
     onRetryOrOpenHome: () -> Unit,
     onOpenYouTubeVerify: () -> Unit,
+    onRefreshCurrentStream: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -479,6 +482,7 @@ fun PlayerScreen(
                     videoHeight = uiState.videoHeight,
                     sourceFrameRate = uiState.sourceFrameRate,
                     thermalTier = uiState.thermalTier,
+                    hdrSource = uiState.isHdrSource,
                     isPlaying = uiState.isPlaying,
                     streamResetToken = uiState.streamResetToken,
                     displayRefreshRates = displayRefreshRates,
@@ -793,7 +797,8 @@ fun PlayerScreen(
                         errorMessage = uiState.errorMessage,
                         isYouTubeError = uiState.isYouTubeError,
                         onGoHome = onRetryOrOpenHome,
-                        onOpenYouTubeVerify = onOpenYouTubeVerify
+                        onOpenYouTubeVerify = onOpenYouTubeVerify,
+                        onRefreshStream = onRefreshCurrentStream
                     )
                 } else if (uiState.isResolving || uiState.isBuffering) {
                     Box(
@@ -962,6 +967,7 @@ fun PlayerScreen(
                     onUpdateSvpConfig = onUpdateSvpConfig,
                     onOpenSvpSheet = { activePanel = PlayerPanel.SVP_TUNE },
                     onOpenYouTubeVerify = onOpenYouTubeVerify,
+                    onRefreshStream = onRefreshCurrentStream,
                     modifier = consoleModifier
                 )
             }
@@ -1022,12 +1028,15 @@ fun PlayerScreen(
                                     )
                                 }
                             }
-                            FlowRow(
+                            // Scrollable tab row: six tabs never wrap or squeeze on narrow landscape
+                            // phones, and the active tab stays reachable by drag.
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 14.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 PlayerPanel.entries.forEach { panel ->
                                     FilterChip(
@@ -1036,7 +1045,8 @@ fun PlayerScreen(
                                         label = {
                                             Text(
                                                 text = panel.label,
-                                                style = MaterialTheme.typography.labelSmall
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
                                             )
                                         },
                                         colors = FilterChipDefaults.filterChipColors(
@@ -1063,7 +1073,18 @@ fun PlayerScreen(
                                         onUpdatePictureTuning = onUpdatePictureTuning,
                                         onResetPictureTuning = onResetPictureTuning,
                                         onSetFullscreenScaleMode = onSetFullscreenScaleMode,
-                                        onUpdateAudioEnhancement = onUpdateAudioEnhancement
+                                        onUpdateAudioEnhancement = onUpdateAudioEnhancement,
+                                        section = TuneSection.MOTION
+                                    )
+                                    PlayerPanel.VISUAL -> QuickSvpTuneSheet(
+                                        config = config,
+                                        capabilities = uiState.gpuCapabilities,
+                                        onUpdateSvpConfig = onUpdateSvpConfig,
+                                        onUpdatePictureTuning = onUpdatePictureTuning,
+                                        onResetPictureTuning = onResetPictureTuning,
+                                        onSetFullscreenScaleMode = onSetFullscreenScaleMode,
+                                        onUpdateAudioEnhancement = onUpdateAudioEnhancement,
+                                        section = TuneSection.DISPLAY
                                     )
                                     PlayerPanel.AUDIO -> Column(
                                         modifier = Modifier
@@ -1176,7 +1197,9 @@ fun PlayerScreen(
     // Portrait / non-fullscreen keep the bottom-sheet presentation; landscape fullscreen uses the sidebar.
     val sheetPanel = if (useLandscapeSidebar || isPip) null else activePanel
 
-    if (sheetPanel == PlayerPanel.SVP_TUNE) {
+    // Portrait has no sidebar tabs, so the sheet carries its own Motion | Display switch.
+    var tuneSection by remember { mutableStateOf(TuneSection.MOTION) }
+    if (sheetPanel == PlayerPanel.SVP_TUNE || sheetPanel == PlayerPanel.VISUAL) {
         ModalBottomSheet(
             onDismissRequest = { activePanel = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1189,7 +1212,9 @@ fun PlayerScreen(
                 onUpdatePictureTuning = onUpdatePictureTuning,
                 onResetPictureTuning = onResetPictureTuning,
                 onSetFullscreenScaleMode = onSetFullscreenScaleMode,
-                onUpdateAudioEnhancement = onUpdateAudioEnhancement
+                onUpdateAudioEnhancement = onUpdateAudioEnhancement,
+                section = tuneSection,
+                onSelectSection = { tuneSection = it }
             )
         }
     }

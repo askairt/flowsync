@@ -60,6 +60,7 @@ fun SvpPlayerSurface(
     videoHeight: Int,
     sourceFrameRate: Float = 0f,
     thermalTier: ThermalThrottleTier = ThermalThrottleTier.NONE,
+    hdrSource: Boolean = false,
     isPlaying: Boolean,
     streamResetToken: Int,
     displayRefreshRates: List<Float>,
@@ -205,6 +206,12 @@ fun SvpPlayerSurface(
 
     LaunchedEffect(thermalTier) {
         renderer.setThermalTier(thermalTier)
+        pacerWakeRef.get().invoke()
+        glSurfaceView.requestRender()
+    }
+
+    LaunchedEffect(hdrSource) {
+        renderer.setHdrSource(hdrSource)
         pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }

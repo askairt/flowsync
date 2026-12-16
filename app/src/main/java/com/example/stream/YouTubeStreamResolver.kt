@@ -1,6 +1,7 @@
 package com.example.stream
 
 import android.net.Uri
+import android.util.Log
 import androidx.media3.common.MimeTypes
 import com.example.data.CuratedTestStream
 import com.example.data.OnlineSubtitleResult
@@ -39,6 +40,7 @@ class YouTubeStreamResolver(
     private val newPipeExtractor = NewPipeYouTubeExtractor(httpClient)
 
     companion object {
+        private const val TAG = "YouTubeResolver"
         private val URL_EXTRACT_REGEX = Regex("""https?://[^\s"'<>]+""")
         private val YOUTUBE_PATTERNS = listOf(
             Regex("""(?:youtu\.be/)([a-zA-Z0-9_-]{11})"""),
@@ -221,11 +223,28 @@ class YouTubeStreamResolver(
         val androidSdkVersion: Int? = null,
         val deviceMake: String? = null,
         val deviceModel: String? = null,
-        val preferHls: Boolean = false,
-        val useWebCookies: Boolean = false
+        val clientScreen: String? = null,
+        val deviceType: String? = null,
+        val preferHls: Boolean = false
     )
 
+    /**
+     * Anonymous InnerTube clients, most playable first. VISIONOS is the client NewPipeExtractor
+     * 0.27.x relies on; the older app clients remain as fallbacks.
+     */
     private val clientProfiles = listOf(
+        InnerTubeClient(
+            clientName = "VISIONOS",
+            clientVersion = "1.04",
+            headerClientId = "101",
+            userAgent = "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)",
+            osName = "visionOS",
+            osVersion = "26.6.0.23O770",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            clientScreen = "WATCH",
+            deviceType = "MOBILE"
+        ),
         InnerTubeClient(
             clientName = "ANDROID_VR",
             clientVersion = "1.65.10",
@@ -325,6 +344,7 @@ class YouTubeStreamResolver(
                 lastError = "Extracted streams returned HTTP 403 on CDN probe."
             },
             onFailure = { err ->
+                Log.d(TAG, "phase1 NewPipe failed: ${err.javaClass.simpleName}: ${err.message}")
                 if (NewPipeYouTubeExtractor.isBotCheckOrSignInError(err)) {
                     requiresSignIn = true
                     lastError = "YouTube requires sign-in or human verification on this network."
@@ -336,9 +356,13 @@ class YouTubeStreamResolver(
 
         val visitorData = fetchVisitorData(videoId)
 
-        // Phase 2: Direct InnerTube clients (ANDROID_VR, IOS, ANDROID) with live Range-GET verification
+        val signedInSession = YouTubeCookieStore.hasSignedInSession()
+        Log.d(TAG, "resolve $videoId: signedIn=$signedInSession phase1=$lastError")
+
+        // Phase 2: Direct InnerTube clients (VISIONOS, ANDROID_VR, IOS, ANDROID) with live probe
         for (client in clientProfiles) {
             try {
+                NewPipeYouTubeExtractor.registerClientUserAgent(client.clientName, client.userAgent)
                 val payload = buildInnerTubeBody(videoId, client, visitorData)
                 val reqBuilder = Request.Builder()
                     .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
@@ -357,6 +381,7 @@ class YouTubeStreamResolver(
                 httpClient.newCall(reqBuilder.build()).execute().use { response ->
                     if (!response.isSuccessful) {
                         lastError = "${client.clientName} returned HTTP ${response.code}"
+                        Log.d(TAG, "${client.clientName}: HTTP ${response.code}")
                         return@use
                     }
                     val bodyStr = response.body?.string().orEmpty()
@@ -367,6 +392,7 @@ class YouTubeStreamResolver(
                     val status = playability?.optString("status").orEmpty()
                     if (status != "OK") {
                         val reason = playability?.optString("reason").orEmpty()
+                        Log.d(TAG, "${client.clientName}: status=$status reason=$reason")
                         if (status == "LOGIN_REQUIRED" ||
                             reason.contains("not a bot", ignoreCase = true) ||
                             reason.contains("Sign in", ignoreCase = true)
@@ -394,10 +420,12 @@ class YouTubeStreamResolver(
             }
         }
 
-        val friendlyMessage = if (requiresSignIn) {
-            "YouTube blocked anonymous access on this network (bot check). Tap \"Verify / Sign in to YouTube\" below to unlock playback."
+        val friendlyMessage = if (requiresSignIn && signedInSession) {
+            "YouTube is blocking this network's IP (bot check), and a signed-in session no longer unlocks it because YouTube now serves signed-in web players through its SABR protocol. Switch to mobile data or another Wi-Fi and tap Refresh stream, or play the video inside the Verify / Sign in web view."
+        } else if (requiresSignIn) {
+            "YouTube blocked anonymous access on this network (bot check). Switch Wi-Fi/mobile data and tap Refresh stream, or tap Verify / Sign in to YouTube to play in the web view."
         } else {
-            "YouTube stream blocked ($lastError). Tap \"Verify / Sign in to YouTube\" to authenticate or capture the stream directly."
+            "YouTube stream blocked ($lastError). Tap Refresh stream to retry, or Verify / Sign in to YouTube to play in the web view."
         }
 
         return StreamResolutionResult.Failure(
@@ -442,8 +470,16 @@ class YouTubeStreamResolver(
             client.osName?.let { put("osName", it) }
             client.osVersion?.let { put("osVersion", it) }
             client.androidSdkVersion?.let { put("androidSdkVersion", it) }
-            client.deviceMake?.let { put("deviceMake", it) }
-            client.deviceModel?.let { put("deviceModel", it) }
+            client.deviceMake?.let {
+                put("deviceMake", it)
+                put("brand", it)
+            }
+            client.deviceModel?.let {
+                put("deviceModel", it)
+                put("model", it)
+            }
+            client.clientScreen?.let { put("clientScreen", it) }
+            client.deviceType?.let { put("deviceType", it) }
         }
         val contextObj = JSONObject().apply {
             put("client", clientObj)
