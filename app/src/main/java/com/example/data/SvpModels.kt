@@ -298,7 +298,13 @@ data class VideoColorMetadata(
 
             var tenBit = bitDepth != null && bitDepth >= 10
             if (!tenBit) {
-                val tokens = joined.split('.')
+                // Split the codec tag itself (not the MIME type): e.g. "video/x-vnd.on2.vp9"
+                // contains dots that would otherwise shift token indices.
+                val tokens = codec.orEmpty()
+                    .split(',', ';', ' ')
+                    .firstOrNull { it.isNotBlank() }
+                    .orEmpty()
+                    .split('.')
                 if (isHevc) {
                     // hev1.2... / hvc1.2... (profile_idc 2 = Main 10)
                     tenBit = joined.contains("main 10") ||
