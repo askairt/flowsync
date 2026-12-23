@@ -32,6 +32,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -572,8 +573,12 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 primary
             }
         }
-        val renderersFactory = DefaultRenderersFactory(appContext)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+        // NextRenderersFactory adds FFmpeg software video decoding (including HEVC Main10 / 10-bit)
+        // for devices whose hardware MediaCodec lacks Main10 (e.g. Snapdragon 6s Gen 3 / moto g45).
+        // EXTENSION_RENDERER_MODE_ON keeps zero-copy hardware MediaCodec for supported streams and
+        // falls back to FFmpeg automatically when MediaCodec cannot decode the track.
+        val renderersFactory = NextRenderersFactory(appContext)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setMediaCodecSelector(dvFallbackSelector)
             .setEnableDecoderFallback(true)
 
