@@ -280,6 +280,10 @@ internal fun PlayerControlsOverlay(
                             append(" · ")
                         }
                         append(media.sourceType.badge)
+                        uiState.videoColorMetadata.badgeLabel?.let { badge ->
+                            append(" · ")
+                            append(badge)
+                        }
                         if (uiState.isVerticalVideo) {
                             append(" · Vertical")
                         }

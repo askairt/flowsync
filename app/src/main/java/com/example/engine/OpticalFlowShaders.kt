@@ -130,6 +130,13 @@ object OpticalFlowShaders {
         uniform highp vec2 uVideoTexelSize;
         // Shared strength (0..1) for the upscaler, deband and Anime4K-lite stages.
         uniform mediump float uEnhanceStrength;
+        // Colour metadata for accurate HDR EOTF / gamut mapping in hdrToneMap():
+        // uColorTransfer: 0 = SDR, 1 = PQ (HDR10 / ST.2084), 2 = HLG
+        // uColorSpace:    0 = BT.709, 1 = BT.2020, 2 = BT.601
+        // uHdrPassthrough: >0.5 skips SDR tone-mapping when presenting to an HDR panel
+        uniform int uColorTransfer;
+        uniform int uColorSpace;
+        uniform float uHdrPassthrough;
 
         varying highp vec2 vTexCoord;
 
@@ -178,11 +185,80 @@ object OpticalFlowShaders {
         // ---------------------------------------------------------------------------------------
 
 #if ENABLE_HDR_TONEMAP
-        // Narkowicz ACES filmic curve: expands HDR10 (PQ) / HLG highlights into a filmic shoulder
-        // instead of clipping them, with a little exposure headroom for HDR masters.
+        // Physically-grounded HDR10 (PQ ST.2084) / HLG -> SDR pipeline (GLSL ES 1.00 safe):
+        //   1. EOTF decode to linear light (PQ normalized to 203-nit SDR white, or HLG inverse OETF)
+        //   2. BT.2020 -> BT.709 3x3 gamut conversion when uColorSpace == 1
+        //   3. Narkowicz ACES filmic shoulder curve to compress highlights smoothly
+        //   4. Linear -> sRGB OETF encode before output
+        // Skipped when uHdrPassthrough > 0.5 so capable HDR panels receive the untouched signal.
+        highp vec3 pqToLinearSdr(highp vec3 e) {
+            highp vec3 v = clamp(e, vec3(0.0), vec3(1.0));
+            const highp float m1 = 0.1593017578125;
+            const highp float m2 = 78.84375;
+            const highp float c1 = 0.8359375;
+            const highp float c2 = 18.8515625;
+            const highp float c3 = 18.6875;
+            highp vec3 vp = pow(max(v, vec3(0.0)), vec3(1.0 / m2));
+            highp vec3 num = max(vp - vec3(c1), vec3(0.0));
+            highp vec3 den = max(vec3(c2) - c3 * vp, vec3(1e-6));
+            highp vec3 nits = 10000.0 * pow(num / den, vec3(1.0 / m1));
+            return max(nits / 203.0, vec3(0.0));
+        }
+
+        highp float hlgToLinearCh(highp float e) {
+            highp float v = clamp(e, 0.0, 1.0);
+            const highp float a = 0.17883277;
+            const highp float b = 0.28466892;
+            const highp float c = 0.55991073;
+            if (v <= 0.5) {
+                return (v * v) / 3.0;
+            }
+            return (exp((v - c) / a) + b) / 12.0;
+        }
+
+        highp vec3 bt2020ToBt709(highp vec3 c) {
+            return max(vec3(
+                 1.6605 * c.r - 0.5876 * c.g - 0.0728 * c.b,
+                -0.1246 * c.r + 1.1329 * c.g - 0.0083 * c.b,
+                -0.0182 * c.r - 0.1006 * c.g + 1.1187 * c.b
+            ), vec3(0.0));
+        }
+
+        highp float linearToSrgbCh(highp float x) {
+            highp float v = clamp(x, 0.0, 1.0);
+            if (v <= 0.0031308) {
+                return v * 12.92;
+            }
+            return 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+        }
+
         mediump vec3 hdrToneMap(mediump vec3 color) {
-            mediump vec3 x = max(color, vec3(0.0)) * 1.35;
-            mediump vec3 mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+            if (uHdrPassthrough > 0.5) {
+                return color;
+            }
+            highp vec3 lin;
+            if (uColorTransfer == 1) {
+                lin = pqToLinearSdr(color);
+            } else if (uColorTransfer == 2) {
+                lin = vec3(
+                    hlgToLinearCh(color.r),
+                    hlgToLinearCh(color.g),
+                    hlgToLinearCh(color.b)
+                );
+            } else {
+                lin = max(color, vec3(0.0)) * 1.35;
+            }
+            if (uColorSpace == 1) {
+                lin = bt2020ToBt709(lin);
+            }
+            highp vec3 mapped = (lin * (2.51 * lin + 0.03)) / (lin * (2.43 * lin + 0.59) + 0.14);
+            if (uColorTransfer == 1 || uColorTransfer == 2) {
+                return clamp(vec3(
+                    linearToSrgbCh(mapped.r),
+                    linearToSrgbCh(mapped.g),
+                    linearToSrgbCh(mapped.b)
+                ), 0.0, 1.0);
+            }
             return clamp(mapped, 0.0, 1.0);
         }
 #endif

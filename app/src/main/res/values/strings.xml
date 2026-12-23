@@ -177,7 +177,10 @@
     <string name="subtitle_ambient_glow">Glow behind letterboxed video (fit mode)</string>
     <string name="label_ambient_intensity">Glow intensity</string>
     <string name="label_hdr_tonemap">Auto HDR tone-map</string>
-    <string name="subtitle_hdr_tonemap">ACES tone-map when the track is HDR10 or HLG</string>
+    <string name="subtitle_hdr_tonemap">PQ/HLG EOTF, BT.2020→BT.709 gamut &amp; ACES tone-map</string>
+    <string name="label_hdr_output_mode">HDR output mode</string>
+    <string name="label_hdr_tonemap_sdr">Auto Tone-Map</string>
+    <string name="label_hdr_passthrough">HDR Passthrough</string>
     <string name="label_current_version">Version %1$s</string>
     <string name="action_download_apk">Download APK</string>
     <string name="action_refresh_stream">Refresh stream</string>

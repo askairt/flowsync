@@ -715,6 +715,7 @@ private fun ActiveTabContent(
                 EngineLabScreen(
                     config = uiState.svpConfig,
                     capabilities = uiState.gpuCapabilities,
+                    codecCapabilities = uiState.codecCapabilities,
                     themeMode = uiState.themeMode,
                     isBenchmarkRunning = uiState.isBenchmarkRunning,
                     benchmarkProgressLabel = uiState.benchmarkProgressLabel,

@@ -16,6 +16,7 @@ import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.MotionVectorGrid
 import com.example.data.SvpConfig
+import com.example.data.VideoColorMetadata
 import com.example.data.VideoEnhanceConfig
 import com.example.data.TargetFpsMode
 import com.example.data.VideoScaleMode
@@ -302,8 +303,14 @@ class SvpGlRenderer(
     private var ambientNewestIsA = false
     private var ambientHasFrame = false
 
+    /** Ring-buffer precision selected for 10-bit/HDR vs SDR sources. */
+    private enum class FrameBufferFormat { RGBA8, RGB10_A2, RGBA16F }
+
     /** True when ExoPlayer reported PQ (HDR10) / HLG transfer for the current video track. */
     @Volatile private var hdrSourceDetected = false
+    @Volatile private var videoColorMetadata = VideoColorMetadata.empty()
+    @Volatile private var hdrPassthroughActive = false
+    private var frameFboFormat = FrameBufferFormat.RGBA8
     private var lastAmbientActive = false
 
     // CPU motion estimation textures & buffers
@@ -511,6 +518,7 @@ class SvpGlRenderer(
         ambientHasFrame = false
         frameFboW = 0
         frameFboH = 0
+        frameFboFormat = FrameBufferFormat.RGBA8
         frameFbos.fill(0)
         frameTexs.fill(0)
         flowFusedFbo = 0
@@ -561,8 +569,9 @@ class SvpGlRenderer(
         val downscale = if (longEdge > 1920f) 1920f / longEdge else 1f
         val targetFboW = (rawW * downscale).toInt().coerceAtLeast(240)
         val targetFboH = (rawH * downscale).toInt().coerceAtLeast(240)
-        if (targetFboW != frameFboW || targetFboH != frameFboH) {
-            ensureFrameRingBuffers(targetFboW, targetFboH)
+        val desiredFrameFormat = chooseFrameBufferFormat(videoColorMetadata)
+        if (targetFboW != frameFboW || targetFboH != frameFboH || desiredFrameFormat != frameFboFormat) {
+            ensureFrameRingBuffers(targetFboW, targetFboH, desiredFrameFormat)
         }
 
         val useGpuFlow = shouldUseGpuOpticalFlow(cfg)
@@ -1266,6 +1275,19 @@ class SvpGlRenderer(
             GLES20.glGetUniformLocation(program, "uEnhanceStrength"),
             enhance.upscalerStrength.coerceIn(0f, 1f)
         )
+        val colorMeta = videoColorMetadata
+        GLES20.glUniform1i(
+            GLES20.glGetUniformLocation(program, "uColorTransfer"),
+            HdrColorMath.shaderTransferId(colorMeta.colorTransfer)
+        )
+        GLES20.glUniform1i(
+            GLES20.glGetUniformLocation(program, "uColorSpace"),
+            HdrColorMath.shaderColorSpaceId(colorMeta.colorSpace)
+        )
+        GLES20.glUniform1f(
+            GLES20.glGetUniformLocation(program, "uHdrPassthrough"),
+            if (hdrPassthroughActive) 1f else 0f
+        )
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -1540,18 +1562,97 @@ class SvpGlRenderer(
         hdrSourceDetected = isHdr
     }
 
-    private fun ensureFrameRingBuffers(w: Int, h: Int) {
+    /** Updates full 10-bit/HDR color metadata so frame ring buffers and shader EOTF match the stream. */
+    fun setVideoColorMetadata(metadata: VideoColorMetadata, passthroughActive: Boolean) {
+        videoColorMetadata = metadata
+        hdrSourceDetected = metadata.isHdr
+        hdrPassthroughActive = passthroughActive
+    }
+
+    private fun chooseFrameBufferFormat(metadata: VideoColorMetadata): FrameBufferFormat {
+        val wantHighBitDepth = metadata.is10Bit || metadata.isHdr
+        if (!wantHighBitDepth) return FrameBufferFormat.RGBA8
+        if (detectedCapabilities.isSoftwareRenderer || !detectedCapabilities.supportsGles3) {
+            return FrameBufferFormat.RGBA8
+        }
+        if (useFp16Flow) return FrameBufferFormat.RGBA16F
+        return FrameBufferFormat.RGB10_A2
+    }
+
+    private fun ensureFrameRingBuffers(
+        w: Int,
+        h: Int,
+        format: FrameBufferFormat = frameFboFormat
+    ) {
         if (frameFbos[0] != 0) {
             GLES20.glDeleteFramebuffers(2, frameFbos, 0)
             GLES20.glDeleteTextures(2, frameTexs, 0)
         }
         frameFboW = w
         frameFboH = h
+        var actualFormat = format
         for (i in 0..1) {
-            val pair = createFboWithTexture(w, h, fp16 = false)
-            frameFbos[i] = pair.first
-            frameTexs[i] = pair.second
+            val pair = createFrameFboVerified(w, h, actualFormat)
+            frameFbos[i] = pair.first.first
+            frameTexs[i] = pair.first.second
+            actualFormat = pair.second
         }
+        frameFboFormat = actualFormat
+        if (actualFormat != FrameBufferFormat.RGBA8) {
+            Log.d(TAG, "Frame ring buffer allocated as $actualFormat (${w}x${h})")
+        }
+    }
+
+    private fun createFrameFboVerified(
+        w: Int,
+        h: Int,
+        requested: FrameBufferFormat
+    ): Pair<Pair<Int, Int>, FrameBufferFormat> {
+        if (requested == FrameBufferFormat.RGBA8) {
+            return createFboWithTexture(w, h, fp16 = false) to FrameBufferFormat.RGBA8
+        }
+        val created = when (requested) {
+            FrameBufferFormat.RGBA16F -> createFboWithTexture(w, h, fp16 = true)
+            FrameBufferFormat.RGB10_A2 -> createRgb10A2Fbo(w, h)
+            FrameBufferFormat.RGBA8 -> createFboWithTexture(w, h, fp16 = false)
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, created.first)
+        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            return created to requested
+        }
+        Log.w(TAG, "$requested frame FBO incomplete (0x${Integer.toHexString(status)}); falling back")
+        GLES20.glDeleteFramebuffers(1, intArrayOf(created.first), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(created.second), 0)
+        return if (requested == FrameBufferFormat.RGBA16F) {
+            createFrameFboVerified(w, h, FrameBufferFormat.RGB10_A2)
+        } else {
+            createFboWithTexture(w, h, fp16 = false) to FrameBufferFormat.RGBA8
+        }
+    }
+
+    private fun createRgb10A2Fbo(w: Int, h: Int): Pair<Int, Int> {
+        val texIds = IntArray(1)
+        val fboIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES30.glTexImage2D(
+            GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGB10_A2,
+            w, h, 0, GLES20.GL_RGBA, GLES30.GL_UNSIGNED_INT_2_10_10_10_REV, null
+        )
+        GLES20.glGenFramebuffers(1, fboIds, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboIds[0])
+        GLES20.glFramebufferTexture2D(
+            GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, texIds[0], 0
+        )
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        return fboIds[0] to texIds[0]
     }
 
     private fun createFboWithTexture(w: Int, h: Int, fp16: Boolean): Pair<Int, Int> {

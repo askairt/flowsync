@@ -191,6 +191,146 @@ enum class ColorLookPreset(val label: String) {
     NIGHT_EYE_CARE("Night Eye-Care")
 }
 
+/** EOTF / transfer function of a video track. */
+enum class VideoColorTransfer {
+    SDR,
+    PQ_HDR10,
+    HLG
+}
+
+/** Primaries / matrix of a video track. */
+enum class VideoColorSpace {
+    BT709,
+    BT601,
+    BT2020
+}
+
+/** Luma/chroma quantization range of a video track. */
+enum class VideoColorRange {
+    LIMITED,
+    FULL
+}
+
+/** How HDR sources are presented: tone-mapped to SDR (default) or passed through on capable panels. */
+enum class HdrOutputMode(val label: String, val shortLabel: String) {
+    AUTO_TONEMAP_SDR("Auto Tone-Map", "SDR"),
+    HDR_PASSTHROUGH("HDR Passthrough", "HDR")
+}
+
+/**
+ * Normalized colour/codec metadata for the active video track. Built from ExoPlayer's [Format]
+ * via [fromCodecAndColor]; all detection is pure JVM so it can be unit-tested without a device.
+ */
+data class VideoColorMetadata(
+    val codecMime: String = "",
+    val codecs: String? = null,
+    val is10Bit: Boolean = false,
+    val isDolbyVision: Boolean = false,
+    val colorTransfer: VideoColorTransfer = VideoColorTransfer.SDR,
+    val colorSpace: VideoColorSpace = VideoColorSpace.BT709,
+    val colorRange: VideoColorRange = VideoColorRange.LIMITED
+) {
+    /** True for PQ (HDR10), HLG, or any Dolby Vision stream. */
+    val isHdr: Boolean
+        get() = colorTransfer != VideoColorTransfer.SDR || isDolbyVision
+
+    private val codecLabel: String
+        get() {
+            val mime = codecMime.lowercase()
+            val tag = codecs?.lowercase().orEmpty()
+            val joined = "$mime $tag"
+            return when {
+                isDolbyVision -> "Dolby Vision"
+                joined.contains("hevc") || joined.contains("h265") ||
+                    joined.contains("hev1") || joined.contains("hvc1") -> "HEVC"
+                joined.contains("av01") || joined.contains("av1") -> "AV1"
+                joined.contains("vp09") || joined.contains("vp9") -> "VP9"
+                else -> "Video"
+            }
+        }
+
+    private val transferLabel: String
+        get() = when {
+            isDolbyVision -> "Dolby Vision"
+            colorTransfer == VideoColorTransfer.PQ_HDR10 -> "HDR10"
+            colorTransfer == VideoColorTransfer.HLG -> "HLG"
+            else -> "SDR"
+        }
+
+    /** Compact label for HUD/Studio badges; null for a plain 8-bit SDR source. */
+    val badgeLabel: String?
+        get() = when {
+            !is10Bit && !isHdr -> null
+            is10Bit && isHdr -> "$codecLabel 10-bit · $transferLabel"
+            is10Bit -> "10-bit SDR"
+            // 8-bit HDR is unusual but still worth surfacing the transfer.
+            else -> "$codecLabel · $transferLabel"
+        }
+
+    companion object {
+        /**
+         * Detects the colour/codec profile from a MIME type and a codec string list.
+         * Recognises HEVC Main10 (`hev1.2`/`hvc1.2`, `main 10`), VP9 Profile 2 (`vp09.02`),
+         * AV1 10-bit (`av01.0.xM.10`), and Dolby Vision (`video/dolby-vision`, `dvhe`, `dvh1`).
+         * Returns null when there is not even a video MIME/codec to describe.
+         */
+        fun fromCodecAndColor(
+            codecMime: String?,
+            codecs: String? = null,
+            bitDepth: Int? = null,
+            colorTransfer: VideoColorTransfer = VideoColorTransfer.SDR,
+            colorSpace: VideoColorSpace = VideoColorSpace.BT709,
+            colorRange: VideoColorRange = VideoColorRange.LIMITED
+        ): VideoColorMetadata? {
+            val mime = codecMime?.trim()?.lowercase().orEmpty()
+            val codec = codecs?.trim()?.lowercase()
+            if (mime.isEmpty() && codec.isNullOrEmpty()) return null
+            val joined = "$mime ${codec.orEmpty()}"
+
+            val isDolbyVision = joined.contains("dolby-vision") ||
+                joined.contains("dvhe") || joined.contains("dvh1") ||
+                joined.contains("dvav") || joined.contains("dva1")
+
+            val isHevc = joined.contains("hevc") || joined.contains("h265") ||
+                joined.contains("hev1") || joined.contains("hvc1")
+            val isAv1 = joined.contains("av01") || joined.contains("av1")
+            val isVp9 = joined.contains("vp09") || joined.contains("vp9")
+
+            var tenBit = bitDepth != null && bitDepth >= 10
+            if (!tenBit) {
+                val tokens = joined.split('.')
+                if (isHevc) {
+                    // hev1.2... / hvc1.2... (profile_idc 2 = Main 10)
+                    tenBit = joined.contains("main 10") ||
+                        (tokens.size >= 2 && tokens[1].toIntOrNull()?.let { it >= 2 } == true)
+                } else if (isAv1) {
+                    // av01.0.xxM.10 — last component is the bit depth.
+                    tenBit = tokens.lastOrNull()?.toIntOrNull()?.let { it >= 10 } == true
+                } else if (isVp9) {
+                    // vp09.02... — second component is the profile (2 = 10-bit).
+                    tenBit = joined.contains("profile 2") ||
+                        (tokens.size >= 2 && tokens[1].toIntOrNull()?.let { it >= 2 } == true)
+                } else if (isDolbyVision) {
+                    // Dolby Vision profiles are 10-bit (or 12-bit) by definition.
+                    tenBit = true
+                }
+            }
+
+            return VideoColorMetadata(
+                codecMime = mime,
+                codecs = codecs,
+                is10Bit = tenBit,
+                isDolbyVision = isDolbyVision,
+                colorTransfer = colorTransfer,
+                colorSpace = colorSpace,
+                colorRange = colorRange
+            )
+        }
+
+        fun empty(): VideoColorMetadata = VideoColorMetadata()
+    }
+}
+
 /**
  * Visual enhancement settings layered on top of the picture grade: upscaler, 8-bit debanding,
  * HDR tone-mapping, a cinema color look, and the ambient glow (Ambilight) backdrop.
@@ -204,7 +344,9 @@ data class VideoEnhanceConfig(
     /** Tone-map HDR10/HLG sources with ACES; the switch is the user's opt-in, activation is automatic. */
     val hdrToneMapEnabled: Boolean = true,
     val ambientGlowEnabled: Boolean = false,
-    val ambientGlowIntensity: Float = 0.65f
+    val ambientGlowIntensity: Float = 0.65f,
+    /** Output policy for HDR sources: ACES tone-map to SDR, or passthrough on capable panels. */
+    val hdrOutputMode: HdrOutputMode = HdrOutputMode.AUTO_TONEMAP_SDR
 ) {
     /** True when nothing beyond the default picture is being added. */
     val isNeutral: Boolean
@@ -225,7 +367,8 @@ data class VideoEnhanceConfig(
         colorLook.name,
         if (hdrToneMapEnabled) 1 else 0,
         if (ambientGlowEnabled) 1 else 0,
-        ambientGlowIntensity
+        ambientGlowIntensity,
+        hdrOutputMode.name
     ).joinToString(SEPARATOR)
 
     companion object {
@@ -244,7 +387,11 @@ data class VideoEnhanceConfig(
                     colorLook = ColorLookPreset.entries.find { it.name == parts[3].trim() } ?: ColorLookPreset.NONE,
                     hdrToneMapEnabled = parts[4].trim() == "1",
                     ambientGlowEnabled = parts[5].trim() == "1",
-                    ambientGlowIntensity = parts[6].trim().toFloat()
+                    ambientGlowIntensity = parts[6].trim().toFloat(),
+                    // Older 7-field payloads have no output-mode field: default to SDR tone-map.
+                    hdrOutputMode = parts.getOrNull(7)?.trim()?.let { name ->
+                        HdrOutputMode.entries.find { it.name == name }
+                    } ?: HdrOutputMode.AUTO_TONEMAP_SDR
                 ).sanitized()
             }.getOrNull()
         }

@@ -244,6 +244,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Toggle wide-color/HDR window mode when HDR passthrough is active on a capable panel.
+            LaunchedEffect(
+                uiState.activeTab,
+                uiState.videoColorMetadata,
+                uiState.svpConfig.videoEnhance.hdrOutputMode,
+                uiState.codecCapabilities.panelSupportsHdr
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val useHdrWindow = uiState.activeTab == AppTab.PLAYER &&
+                        uiState.svpConfig.videoEnhance.hdrOutputMode ==
+                        com.example.data.HdrOutputMode.HDR_PASSTHROUGH &&
+                        com.example.engine.CodecCapabilities.canUseHdrPassthrough(
+                            sdkInt = Build.VERSION.SDK_INT,
+                            panelSupportsHdr = uiState.codecCapabilities.panelSupportsHdr,
+                            sourceIsHdr = uiState.videoColorMetadata.isHdr
+                        )
+                    val desiredColorMode = if (useHdrWindow) {
+                        ActivityInfo.COLOR_MODE_HDR
+                    } else {
+                        ActivityInfo.COLOR_MODE_DEFAULT
+                    }
+                    if (window.colorMode != desiredColorMode) {
+                        runCatching { window.colorMode = desiredColorMode }
+                    }
+                }
+            }
+
             // Dynamically switch display refresh mode to match the user's chosen Target FPS
             LaunchedEffect(uiState.svpConfig.targetFpsMode, uiState.activeTab, viewModel.maxDisplayHz) {
                 val desiredFps = if (uiState.activeTab == AppTab.PLAYER) {

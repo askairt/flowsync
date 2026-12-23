@@ -1355,7 +1355,7 @@ private fun VideoEnhanceSection(
             )
         }
 
-        // 5. Auto HDR tone-map
+        // 5. Auto HDR tone-map & output mode
         LabSwitchRow(
             title = stringResource(R.string.label_hdr_tonemap),
             subtitle = stringResource(R.string.subtitle_hdr_tonemap),
@@ -1363,6 +1363,26 @@ private fun VideoEnhanceSection(
             onCheckedChange = { checked -> onUpdateEnhance { it.copy(hdrToneMapEnabled = checked) } },
             tag = "hdr_tonemap_switch"
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            com.example.data.HdrOutputMode.entries.forEach { mode ->
+                val selected = enhance.hdrOutputMode == mode
+                FilterChip(
+                    selected = selected,
+                    onClick = { onUpdateEnhance { it.copy(hdrOutputMode = mode) } },
+                    label = {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier.testTag("hdr_output_${mode.name.lowercase()}")
+                )
+            }
+        }
     }
 }
 

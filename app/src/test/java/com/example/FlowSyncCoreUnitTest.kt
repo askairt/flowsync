@@ -1608,4 +1608,114 @@ class FlowSyncCoreUnitTest {
         assertFalse(YouTubeStreamRecovery.shouldReResolve(null, true, false, 0))
         assertFalse(YouTubeStreamRecovery.shouldReResolve(StreamSourceType.YOUTUBE, false, false, 0))
     }
+
+    @Test
+    fun parses10BitHevcAv1Vp9AndDolbyVisionColorMetadata() {
+        val hevcHdr = com.example.data.VideoColorMetadata.fromCodecAndColor(
+            codecMime = "video/hevc",
+            codecs = "hev1.2.4.L120.B0",
+            colorTransfer = com.example.data.VideoColorTransfer.PQ_HDR10,
+            colorSpace = com.example.data.VideoColorSpace.BT2020
+        )!!
+        assertTrue(hevcHdr.is10Bit)
+        assertTrue(hevcHdr.isHdr)
+        assertEquals("HEVC 10-bit · HDR10", hevcHdr.badgeLabel)
+
+        val av1Hlg = com.example.data.VideoColorMetadata.fromCodecAndColor(
+            codecMime = "video/av01",
+            codecs = "av01.0.08M.10",
+            colorTransfer = com.example.data.VideoColorTransfer.HLG,
+            colorSpace = com.example.data.VideoColorSpace.BT2020
+        )!!
+        assertTrue(av1Hlg.is10Bit)
+        assertTrue(av1Hlg.isHdr)
+        assertEquals("AV1 10-bit · HLG", av1Hlg.badgeLabel)
+
+        val vp9Sdr10 = com.example.data.VideoColorMetadata.fromCodecAndColor(
+            codecMime = "video/x-vnd.on2.vp9",
+            codecs = "vp09.02.10.10",
+            colorTransfer = com.example.data.VideoColorTransfer.SDR,
+            colorSpace = com.example.data.VideoColorSpace.BT709
+        )!!
+        assertTrue(vp9Sdr10.is10Bit)
+        assertFalse(vp9Sdr10.isHdr)
+        assertEquals("10-bit SDR", vp9Sdr10.badgeLabel)
+
+        val dv = com.example.data.VideoColorMetadata.fromCodecAndColor(
+            codecMime = "video/dolby-vision",
+            codecs = "dvhe.08.06",
+            colorTransfer = com.example.data.VideoColorTransfer.PQ_HDR10,
+            colorSpace = com.example.data.VideoColorSpace.BT2020
+        )!!
+        assertTrue(dv.isDolbyVision)
+        assertTrue(dv.is10Bit)
+        assertTrue(dv.isHdr)
+        assertEquals("Dolby Vision 10-bit · Dolby Vision", dv.badgeLabel)
+
+        val plain8Bit = com.example.data.VideoColorMetadata.fromCodecAndColor(
+            codecMime = "video/avc",
+            codecs = "avc1.640028"
+        )!!
+        assertFalse(plain8Bit.is10Bit)
+        assertFalse(plain8Bit.isHdr)
+        assertNull(plain8Bit.badgeLabel)
+    }
+
+    @Test
+    fun videoEnhanceConfigBackwardsCompatibleWithHdrOutputMode() {
+        val legacy7Field = "CAS_SHARP|0.6|1|OLED_PUNCH|1|0|0.65"
+        val decodedLegacy = VideoEnhanceConfig.decode(legacy7Field)!!
+        assertEquals(com.example.data.HdrOutputMode.AUTO_TONEMAP_SDR, decodedLegacy.hdrOutputMode)
+
+        val passthrough = decodedLegacy.copy(hdrOutputMode = com.example.data.HdrOutputMode.HDR_PASSTHROUGH)
+        val roundTrip = VideoEnhanceConfig.decode(passthrough.encode())!!
+        assertEquals(com.example.data.HdrOutputMode.HDR_PASSTHROUGH, roundTrip.hdrOutputMode)
+    }
+
+    @Test
+    fun hdrColorMathPreservesWhitePointAndMonotonicity() {
+        val (wr, wg, wb) = com.example.engine.HdrColorMath.bt2020ToBt709(1f, 1f, 1f)
+        assertEquals(1f, wr, 0.002f)
+        assertEquals(1f, wg, 0.002f)
+        assertEquals(1f, wb, 0.002f)
+
+        val low = com.example.engine.HdrColorMath.pqToLinearSdr(0.2f)
+        val mid = com.example.engine.HdrColorMath.pqToLinearSdr(0.5f)
+        val high = com.example.engine.HdrColorMath.pqToLinearSdr(0.8f)
+        assertTrue(low < mid && mid < high)
+        assertEquals(0f, com.example.engine.HdrColorMath.pqToLinearSdr(0f), 1e-6f)
+
+        val hlgLow = com.example.engine.HdrColorMath.hlgToLinear(0.25f)
+        val hlgHigh = com.example.engine.HdrColorMath.hlgToLinear(0.75f)
+        assertTrue(hlgLow < hlgHigh)
+
+        val mappedMid = com.example.engine.HdrColorMath.acesToneMap(1f)
+        val mappedBright = com.example.engine.HdrColorMath.acesToneMap(10f)
+        assertTrue(mappedMid in 0.5f..0.9f)
+        assertTrue(mappedBright in mappedMid..1f)
+
+        assertEquals(0f, com.example.engine.HdrColorMath.linearToSrgb(0f), 1e-6f)
+        assertEquals(1f, com.example.engine.HdrColorMath.linearToSrgb(1f), 1e-4f)
+    }
+
+    @Test
+    fun hdrShaderUniformsPresentAndGles20Safe() {
+        val fs = com.example.engine.OpticalFlowShaders.MCFI_WARP_PRESENT_FS
+        assertTrue(fs.contains("uniform int uColorTransfer;"))
+        assertTrue(fs.contains("uniform int uColorSpace;"))
+        assertTrue(fs.contains("uniform float uHdrPassthrough;"))
+        assertTrue(fs.contains("pqToLinearSdr"))
+        assertTrue(fs.contains("bt2020ToBt709"))
+        assertFalse(fs.contains("texelFetch"))
+        assertFalse(fs.contains("textureSize"))
+
+        assertEquals(
+            "Decoders: HEVC-10 · VP9-P2  |  Panel: HDR10",
+            com.example.engine.CodecCapabilitySummary(
+                hevc10BitHardware = true,
+                vp9Profile2Hardware = true,
+                panelHdr10 = true
+            ).compactSummary()
+        )
+    }
 }

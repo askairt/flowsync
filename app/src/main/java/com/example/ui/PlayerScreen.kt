@@ -563,6 +563,14 @@ fun PlayerScreen(
                     sourceFrameRate = uiState.sourceFrameRate,
                     thermalTier = uiState.thermalTier,
                     hdrSource = uiState.isHdrSource,
+                    videoColorMetadata = uiState.videoColorMetadata,
+                    hdrPassthroughActive = uiState.svpConfig.videoEnhance.hdrOutputMode ==
+                        com.example.data.HdrOutputMode.HDR_PASSTHROUGH &&
+                        com.example.engine.CodecCapabilities.canUseHdrPassthrough(
+                            sdkInt = android.os.Build.VERSION.SDK_INT,
+                            panelSupportsHdr = uiState.codecCapabilities.panelSupportsHdr,
+                            sourceIsHdr = uiState.videoColorMetadata.isHdr
+                        ),
                     isPlaying = uiState.isPlaying && !uiState.isSpeedBoostActive,
                     streamResetToken = uiState.streamResetToken,
                     displayRefreshRates = displayRefreshRates,

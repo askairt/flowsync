@@ -92,6 +92,7 @@ fun EngineLabScreen(
     isCheckingForUpdates: Boolean = false,
     availableUpdateVersion: String? = null,
     onCheckForUpdates: () -> Unit = {},
+    codecCapabilities: com.example.engine.CodecCapabilitySummary = com.example.engine.CodecCapabilitySummary.EMPTY,
     modifier: Modifier = Modifier
 ) {
     var advancedExpanded by rememberSaveable { mutableStateOf(false) }
@@ -133,7 +134,7 @@ fun EngineLabScreen(
 
             // 2. Architectural Hardware Spec Sheet
             item {
-                HardwareSpecCard(capabilities = capabilities)
+                HardwareSpecCard(capabilities = capabilities, codecCapabilities = codecCapabilities)
             }
 
             // 2a. On-Device GPU Benchmark & Auto-Tuner
@@ -993,7 +994,10 @@ private fun GpuBenchmarkCard(
 }
 
 @Composable
-private fun HardwareSpecCard(capabilities: GpuCapabilities) {
+private fun HardwareSpecCard(
+    capabilities: GpuCapabilities,
+    codecCapabilities: com.example.engine.CodecCapabilitySummary = com.example.engine.CodecCapabilitySummary.EMPTY
+) {
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1061,11 +1065,19 @@ private fun HardwareSpecCard(capabilities: GpuCapabilities) {
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .padding(horizontal = 18.dp, vertical = 12.dp)
             ) {
-                Text(
-                    text = capabilities.optimizationNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = capabilities.optimizationNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = codecCapabilities.compactSummary(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("codec_hdr_capabilities")
+                    )
+                }
             }
         }
     }

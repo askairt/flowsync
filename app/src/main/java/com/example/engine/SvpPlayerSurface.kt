@@ -33,6 +33,7 @@ import com.example.data.GpuCapabilities
 import com.example.data.InterpolationTelemetry
 import com.example.data.SvpConfig
 import com.example.data.TargetFpsMode
+import com.example.data.VideoColorMetadata
 import com.example.data.VideoScaleMode
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -63,6 +64,8 @@ fun SvpPlayerSurface(
     sourceFrameRate: Float = 0f,
     thermalTier: ThermalThrottleTier = ThermalThrottleTier.NONE,
     hdrSource: Boolean = false,
+    videoColorMetadata: VideoColorMetadata = VideoColorMetadata.empty(),
+    hdrPassthroughActive: Boolean = false,
     isPlaying: Boolean,
     streamResetToken: Int,
     displayRefreshRates: List<Float>,
@@ -172,7 +175,7 @@ fun SvpPlayerSurface(
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val reqGlEs = am?.deviceConfigurationInfo?.reqGlEsVersion ?: 0x20000
             setEGLContextClientVersion(if (reqGlEs >= 0x30000) 3 else 2)
-            setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+            setEGLConfigChooser(SafeHdrEglConfigChooser(prefer10Bit = hdrPassthroughActive))
             preserveEGLContextOnPause = true
             setRenderer(renderer)
             // Driven by VSync-aligned Choreographer frame pacer so selecting 60 FPS on a 120 Hz screen
@@ -222,8 +225,9 @@ fun SvpPlayerSurface(
         glSurfaceView.requestRender()
     }
 
-    LaunchedEffect(hdrSource) {
-        renderer.setHdrSource(hdrSource)
+    LaunchedEffect(hdrSource, videoColorMetadata, hdrPassthroughActive) {
+        renderer.setVideoColorMetadata(videoColorMetadata, hdrPassthroughActive)
+        renderer.setHdrSource(hdrSource || videoColorMetadata.isHdr)
         pacerWakeRef.get().invoke()
         glSurfaceView.requestRender()
     }
@@ -639,5 +643,63 @@ private class FlowSyncGLSurfaceView(
             pendingResizeSyncFrames.set(3)
         }
         super.surfaceRedrawNeededAsync(holder, finishDrawing)
+    }
+}
+
+/**
+ * EGLConfigChooser that optionally prefers a 10-10-10-2 config for HDR passthrough displays
+ * and always falls back safely to 8-8-8-8 on SDR GPUs and emulators.
+ */
+private class SafeHdrEglConfigChooser(
+    private val prefer10Bit: Boolean
+) : GLSurfaceView.EGLConfigChooser {
+    override fun chooseConfig(
+        egl: javax.microedition.khronos.egl.EGL10,
+        display: javax.microedition.khronos.egl.EGLDisplay
+    ): javax.microedition.khronos.egl.EGLConfig {
+        val candidates = if (prefer10Bit) {
+            listOf(
+                intArrayOf(
+                    javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 10,
+                    javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 10,
+                    javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 10,
+                    javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 2,
+                    javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, 4,
+                    javax.microedition.khronos.egl.EGL10.EGL_NONE
+                ),
+                intArrayOf(
+                    javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, 4,
+                    javax.microedition.khronos.egl.EGL10.EGL_NONE
+                )
+            )
+        } else {
+            listOf(
+                intArrayOf(
+                    javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 8,
+                    javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, 4,
+                    javax.microedition.khronos.egl.EGL10.EGL_NONE
+                )
+            )
+        }
+        val numConfig = IntArray(1)
+        for (spec in candidates) {
+            if (egl.eglChooseConfig(display, spec, null, 0, numConfig) && numConfig[0] > 0) {
+                val configs = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(numConfig[0])
+                if (egl.eglChooseConfig(display, spec, configs, numConfig[0], numConfig)) {
+                    configs.firstOrNull()?.let { return it }
+                }
+            }
+        }
+        val anySpec = intArrayOf(javax.microedition.khronos.egl.EGL10.EGL_NONE)
+        val fallback = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(1)
+        egl.eglChooseConfig(display, anySpec, fallback, 1, numConfig)
+        return fallback[0] ?: error("No EGLConfig available")
     }
 }

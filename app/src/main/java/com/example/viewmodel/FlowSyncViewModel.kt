@@ -31,6 +31,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -43,6 +44,12 @@ import com.example.data.AppUpdateInfo
 import com.example.data.AudioEnhancementConfig
 import com.example.data.AudioPreset
 import com.example.data.BenchmarkSummary
+import com.example.data.VideoColorMetadata
+import com.example.data.VideoColorRange
+import com.example.data.VideoColorSpace
+import com.example.data.VideoColorTransfer
+import com.example.engine.CodecCapabilities
+import com.example.engine.CodecCapabilitySummary
 import com.example.data.CuratedTestStream
 import com.example.data.DiscoveryCategory
 import com.example.data.DiscoveryPage
@@ -171,6 +178,10 @@ data class FlowSyncUiState(
     val localFolderError: String? = null,
     /** True while the current video track is HDR10 (PQ) or HLG, so the ACES tone-map can engage. */
     val isHdrSource: Boolean = false,
+    /** Normalized 10-bit / HDR colour metadata for the active video track. */
+    val videoColorMetadata: VideoColorMetadata = VideoColorMetadata.empty(),
+    /** Probed hardware 10-bit decoder & HDR display capabilities. */
+    val codecCapabilities: CodecCapabilitySummary = CodecCapabilitySummary.EMPTY,
     /** Set when a newer GitHub release exists for this build. */
     val availableUpdate: AppUpdateInfo? = null,
     val isCheckingForUpdates: Boolean = false,
@@ -289,7 +300,8 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 gpuCapabilities = state.gpuCapabilities.copy(
                     maxDisplayHz = maxDisplayHz,
                     supportedRefreshRates = rates
-                )
+                ),
+                codecCapabilities = CodecCapabilities.probe(appContext)
             )
         }
 
@@ -544,8 +556,25 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        val dvFallbackSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val primary = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (primary.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
+                MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    MimeTypes.VIDEO_H265,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder
+                )
+            } else {
+                primary
+            }
+        }
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setMediaCodecSelector(dvFallbackSelector)
             .setEnableDecoderFallback(true)
 
         val player = ExoPlayer.Builder(appContext, renderersFactory)
@@ -808,11 +837,34 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private fun applyHdrSource(format: androidx.media3.common.Format) {
         val mime = format.sampleMimeType ?: return
         if (!mime.startsWith("video/")) return
-        val transfer = format.colorInfo?.colorTransfer ?: -1
-        val isHdr = transfer == C.COLOR_TRANSFER_ST2084 || transfer == C.COLOR_TRANSFER_HLG
-        if (isHdr != _uiState.value.isHdrSource) {
-            Log.d(TAG, "HDR source=${isHdr} (colorTransfer=$transfer)")
-            _uiState.update { it.copy(isHdrSource = isHdr) }
+        val ci = format.colorInfo
+        val transfer = when (ci?.colorTransfer) {
+            C.COLOR_TRANSFER_ST2084 -> VideoColorTransfer.PQ_HDR10
+            C.COLOR_TRANSFER_HLG -> VideoColorTransfer.HLG
+            else -> VideoColorTransfer.SDR
+        }
+        val space = when (ci?.colorSpace) {
+            C.COLOR_SPACE_BT2020 -> VideoColorSpace.BT2020
+            C.COLOR_SPACE_BT601 -> VideoColorSpace.BT601
+            else -> VideoColorSpace.BT709
+        }
+        val range = if (ci?.colorRange == C.COLOR_RANGE_FULL) {
+            VideoColorRange.FULL
+        } else {
+            VideoColorRange.LIMITED
+        }
+        val metadata = VideoColorMetadata.fromCodecAndColor(
+            codecMime = mime,
+            codecs = format.codecs,
+            bitDepth = ci?.lumaBitdepth?.takeIf { it > 0 },
+            colorTransfer = transfer,
+            colorSpace = space,
+            colorRange = range
+        ) ?: VideoColorMetadata.empty()
+        val isHdr = metadata.isHdr
+        if (isHdr != _uiState.value.isHdrSource || metadata != _uiState.value.videoColorMetadata) {
+            Log.d(TAG, "color metadata=$metadata (badge=${metadata.badgeLabel})")
+            _uiState.update { it.copy(isHdrSource = isHdr, videoColorMetadata = metadata) }
         }
     }
 
