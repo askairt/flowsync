@@ -758,6 +758,7 @@ enum class AudioPreset(
     FLAT("Flat", listOf(0, 0, 0, 0, 0), 0, 0),
     CINEMA("Cinema", listOf(300, 180, 0, 160, 260), 320, 200),
     VOCAL_BOOST("Vocal", listOf(-150, 60, 420, 300, 90), 0, 160),
+    VOICE_CLARITY("Voice Clarity", listOf(-400, -100, 300, 500, -100), 0, 350),
     BASS_BOOST("Bass", listOf(520, 380, 40, -80, -140), 700, 240),
     NIGHT_MODE("Night", listOf(-170, -60, 240, 200, -220), 120, 560),
     CUSTOM("Custom", listOf(0, 0, 0, 0, 0), 0, 0);
@@ -777,10 +778,15 @@ data class AudioEnhancementConfig(
     val preset: AudioPreset = AudioPreset.FLAT,
     val bandLevelsMb: List<Int> = AudioPreset.FLAT.bandLevelsMb,
     val bassBoostStrength: Int = AudioPreset.FLAT.bassBoostStrength,
-    val loudnessGainMb: Int = AudioPreset.FLAT.loudnessGainMb
+    val loudnessGainMb: Int = AudioPreset.FLAT.loudnessGainMb,
+    /** Audio sync delay in ms (-500..+500) to compensate Bluetooth earbud latency. */
+    val audioDelayMs: Long = 0L
 ) {
     val isNeutral: Boolean
-        get() = normalizedBandLevels().all { it == 0 } && bassBoostStrength == 0 && loudnessGainMb == 0
+        get() = normalizedBandLevels().all { it == 0 } &&
+            bassBoostStrength == 0 &&
+            loudnessGainMb == 0 &&
+            audioDelayMs == 0L
 
     /** Exactly [BAND_COUNT] entries clamped into the Equalizer mB range. */
     fun normalizedBandLevels(): List<Int> {
@@ -795,7 +801,8 @@ data class AudioEnhancementConfig(
     fun sanitized(): AudioEnhancementConfig = copy(
         bandLevelsMb = normalizedBandLevels(),
         bassBoostStrength = bassBoostStrength.coerceIn(0, MAX_BASS_STRENGTH),
-        loudnessGainMb = loudnessGainMb.coerceIn(0, MAX_LOUDNESS_GAIN_MB)
+        loudnessGainMb = loudnessGainMb.coerceIn(0, MAX_LOUDNESS_GAIN_MB),
+        audioDelayMs = audioDelayMs.coerceIn(MIN_AUDIO_DELAY_MS, MAX_AUDIO_DELAY_MS)
     )
 
     /** Applies a preset's curve; [AudioPreset.CUSTOM] keeps the current user-drawn curve. */
@@ -828,10 +835,15 @@ data class AudioEnhancementConfig(
         loudnessGainMb = gainMb.coerceIn(0, MAX_LOUDNESS_GAIN_MB)
     )
 
+    /** Adjusts Bluetooth audio sync delay independently of the EQ curve/preset. */
+    fun withAudioDelay(delayMs: Long): AudioEnhancementConfig = copy(
+        audioDelayMs = delayMs.coerceIn(MIN_AUDIO_DELAY_MS, MAX_AUDIO_DELAY_MS)
+    )
+
     /** Flat, disabled baseline. */
     fun reset(): AudioEnhancementConfig = AudioEnhancementConfig(enabled = enabled)
 
-    /** Compact persistence form: `enabled|PRESET|b0,b1,b2,b3,b4|bass|gain`. */
+    /** Compact persistence form: `enabled|PRESET|b0,b1,b2,b3,b4|bass|gain|delayMs`. */
     fun encode(): String {
         val clean = sanitized()
         return listOf(
@@ -839,7 +851,8 @@ data class AudioEnhancementConfig(
             clean.preset.name,
             clean.normalizedBandLevels().joinToString(","),
             clean.bassBoostStrength.toString(),
-            clean.loudnessGainMb.toString()
+            clean.loudnessGainMb.toString(),
+            clean.audioDelayMs.toString()
         ).joinToString("|")
     }
 
@@ -849,6 +862,9 @@ data class AudioEnhancementConfig(
         const val MAX_BAND_MB = 1500
         const val MAX_BASS_STRENGTH = 1000
         const val MAX_LOUDNESS_GAIN_MB = 1000
+        const val MIN_AUDIO_DELAY_MS = -500L
+        const val MAX_AUDIO_DELAY_MS = 500L
+        const val AUDIO_DELAY_STEP_MS = 25L
 
         private val BAND_LABELS = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
 
@@ -857,21 +873,23 @@ data class AudioEnhancementConfig(
         fun fromPreset(preset: AudioPreset, enable: Boolean = true): AudioEnhancementConfig =
             AudioEnhancementConfig(enabled = enable).withPreset(preset, enable = enable)
 
-        /** Parses [encode] output; returns null for blank/corrupt input so callers can fall back. */
+        /** Parses [encode] output (both legacy 5-field and 6-field with delayMs); null on corrupt input. */
         fun decode(raw: String?): AudioEnhancementConfig? {
             if (raw.isNullOrBlank()) return null
             val parts = raw.split('|')
-            if (parts.size != 5) return null
+            if (parts.size != 5 && parts.size != 6) return null
             val bands = parts[2].split(',').mapNotNull { it.trim().toIntOrNull() }
             if (bands.size != BAND_COUNT) return null
             val bass = parts[3].trim().toIntOrNull() ?: return null
             val gain = parts[4].trim().toIntOrNull() ?: return null
+            val delay = if (parts.size == 6) parts[5].trim().toLongOrNull() ?: 0L else 0L
             return AudioEnhancementConfig(
                 enabled = parts[0].trim() == "1",
                 preset = AudioPreset.fromPersistedName(parts[1].trim()),
                 bandLevelsMb = bands,
                 bassBoostStrength = bass,
-                loudnessGainMb = gain
+                loudnessGainMb = gain,
+                audioDelayMs = delay
             ).sanitized()
         }
     }
@@ -899,7 +917,9 @@ data class SvpConfig(
     val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig(),
     val audioEnhancement: AudioEnhancementConfig = AudioEnhancementConfig(),
     /** Quick-skip mark used when a video has no chapter markers (30/60/85/90 s). */
-    val skipIntroFallbackSeconds: Int = 85
+    val skipIntroFallbackSeconds: Int = 85,
+    /** Detects duplicate consecutive frames (e.g. anime on twos/threes) for smoother cadence. */
+    val smartAnimeCadenceEnabled: Boolean = false
 )
 
 data class GpuCapabilities(

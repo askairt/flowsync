@@ -120,6 +120,10 @@
     <string name="label_equalizer_bands">5-Band Equalizer</string>
     <string name="label_bass_boost">Bass Boost</string>
     <string name="label_loudness_gain">Loudness / Night Gain</string>
+    <string name="label_audio_delay">Bluetooth Audio Sync Delay</string>
+    <string name="subtitle_audio_delay">Fine-tune lip-sync (±500 ms) for wireless earbuds or speakers</string>
+    <string name="label_smart_anime_cadence">Smart Anime Cadence</string>
+    <string name="subtitle_smart_anime_cadence">Detect duplicate frames (12/8 fps on twos/threes) for even motion</string>
     <string name="note_audio_effect_support">Some devices and emulators do not expose every audio effect; unsupported effects are skipped automatically.</string>
     <string name="label_controls_locked">LOCKED</string>
     <string name="btn_unlock_controls">Unlock controls</string>

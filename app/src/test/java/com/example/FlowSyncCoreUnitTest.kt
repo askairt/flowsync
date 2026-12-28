@@ -1111,6 +1111,104 @@ class FlowSyncCoreUnitTest {
         // Junk input is treated as "no update" rather than crashing the banner.
         assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", "nightly"))
         assertFalse(AppUpdateChecker.isNewerVersion("1.5.0", ""))
+        // CineraTV-style YYMMDD-HHMM timestamp versions beat legacy semver and order chronologically.
+        assertTrue(AppUpdateChecker.isNewerVersion("1.9.2", "261228-0805"))
+        assertTrue(AppUpdateChecker.isNewerVersion("1.8.2", "v261228-0805"))
+        assertTrue(AppUpdateChecker.isNewerVersion("261228-0805", "261228-0930"))
+        assertTrue(AppUpdateChecker.isNewerVersion("261228-2359", "261229-0001"))
+        assertFalse(AppUpdateChecker.isNewerVersion("261228-0805", "261228-0805"))
+        assertFalse(AppUpdateChecker.isNewerVersion("261228-0930", "261228-0805"))
+        assertFalse(AppUpdateChecker.isNewerVersion("261228-0805", "1.9.2"))
+    }
+
+    @Test
+    fun flowWorkGateSkipsStaticFramesAndDownshiftsHighFps() {
+        assertEquals(
+            com.example.engine.FlowWorkMode.FULL_2L,
+            com.example.engine.FlowWorkGate.decide(
+                sourceFps = 24f,
+                thermalTier = com.example.engine.ThermalThrottleTier.NONE,
+                meanLumaDiff = 0.05f
+            )
+        )
+        assertEquals(
+            com.example.engine.FlowWorkMode.SKIP_STATIC,
+            com.example.engine.FlowWorkGate.decide(
+                sourceFps = 24f,
+                thermalTier = com.example.engine.ThermalThrottleTier.NONE,
+                meanLumaDiff = 0.004f
+            )
+        )
+        assertEquals(
+            com.example.engine.FlowWorkMode.COARSE_ONLY_1L,
+            com.example.engine.FlowWorkGate.decide(
+                sourceFps = 60f,
+                thermalTier = com.example.engine.ThermalThrottleTier.NONE,
+                meanLumaDiff = 0.05f
+            )
+        )
+        assertEquals(
+            com.example.engine.FlowWorkMode.COARSE_ONLY_1L,
+            com.example.engine.FlowWorkGate.decide(
+                sourceFps = 24f,
+                thermalTier = com.example.engine.ThermalThrottleTier.MODERATE,
+                meanLumaDiff = 0.05f
+            )
+        )
+        assertEquals(
+            com.example.engine.FlowWorkMode.SKIP_STATIC,
+            com.example.engine.FlowWorkGate.decide(
+                sourceFps = 24f,
+                thermalTier = com.example.engine.ThermalThrottleTier.SEVERE,
+                meanLumaDiff = 0.12f
+            )
+        )
+    }
+
+    @Test
+    fun animeCadenceTrackerHoldsDuplicatesAndStretchesInterval() {
+        val tracker = com.example.engine.AnimeCadenceTracker()
+        val base24 = 41_666_667L
+
+        val first = tracker.onFrame(ptsNs = 1_000_000_000L, baseIntervalNs = base24, meanLumaDiff = 0.08f)
+        assertFalse(first.isDuplicate)
+        assertEquals(0, first.heldDuplicateCount)
+
+        val dup1 = tracker.onFrame(ptsNs = 1_000_000_000L + base24, baseIntervalNs = base24, meanLumaDiff = 0.001f)
+        assertTrue(dup1.isDuplicate)
+        assertEquals(1, dup1.heldDuplicateCount)
+        assertEquals(base24 * 2, dup1.effectiveIntervalNs)
+
+        val unique = tracker.onFrame(ptsNs = 1_000_000_000L + base24 * 2, baseIntervalNs = base24, meanLumaDiff = 0.09f)
+        assertFalse(unique.isDuplicate)
+        assertEquals(0, unique.heldDuplicateCount)
+        assertEquals(base24 * 2, unique.effectiveIntervalNs)
+    }
+
+    @Test
+    fun audioDelayMathAndVoiceClarityPresetRoundTrip() {
+        assertEquals(0, com.example.engine.AudioDelayMath.delayBytes(0L, 48_000, 4))
+        assertEquals(48_000 * 4 / 2, com.example.engine.AudioDelayMath.delayBytes(500L, 48_000, 4))
+        assertEquals(-48_000 * 4 / 2, com.example.engine.AudioDelayMath.delayBytes(-500L, 48_000, 4))
+        assertEquals(500L, com.example.engine.AudioDelayMath.clampDelayMs(999L))
+        assertEquals(-500L, com.example.engine.AudioDelayMath.clampDelayMs(-999L))
+
+        val clarity = com.example.data.AudioEnhancementConfig
+            .fromPreset(com.example.data.AudioPreset.VOICE_CLARITY)
+            .withAudioDelay(175L)
+        assertEquals(com.example.data.AudioPreset.VOICE_CLARITY, clarity.preset)
+        assertEquals(175L, clarity.audioDelayMs)
+        val decoded = com.example.data.AudioEnhancementConfig.decode(clarity.encode())
+        assertEquals(clarity, decoded)
+
+        // Legacy 5-field encoding decodes cleanly with audioDelayMs = 0.
+        val legacy = com.example.data.AudioEnhancementConfig.decode("1|CINEMA|300,180,0,160,260|320|200")
+        assertEquals(0L, legacy?.audioDelayMs)
+        assertEquals(com.example.data.AudioPreset.CINEMA, legacy?.preset)
+
+        assertTrue(com.example.engine.ClipExporter.isManifestStream("https://example.com/master.m3u8"))
+        assertTrue(com.example.engine.ClipExporter.isManifestStream("https://example.com/stream.mpd"))
+        assertFalse(com.example.engine.ClipExporter.isManifestStream("https://example.com/movie.mp4"))
     }
 
     @Test

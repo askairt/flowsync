@@ -80,6 +80,7 @@ import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.VideoProgressEntry
 import com.example.data.VideoScaleMode
+import com.example.engine.AudioDelayProcessor
 import com.example.engine.AudioEnhancementController
 import com.example.engine.ClipExportMath
 import com.example.engine.ClipExportProgress
@@ -258,6 +259,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private val newPipeExtractor = NewPipeYouTubeExtractor(httpClient = okHttpClient)
     private val onlineSubtitleService = OnlineSubtitleService(httpClient = okHttpClient)
     private val audioEnhancement = AudioEnhancementController()
+    private val audioDelayProcessor = AudioDelayProcessor()
 
     private val _uiState = MutableStateFlow(FlowSyncUiState())
     val uiState: StateFlow<FlowSyncUiState> = _uiState.asStateFlow()
@@ -577,7 +579,19 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         // for devices whose hardware MediaCodec lacks Main10 (e.g. Snapdragon 6s Gen 3 / moto g45).
         // EXTENSION_RENDERER_MODE_ON keeps zero-copy hardware MediaCodec for supported streams and
         // falls back to FFmpeg automatically when MediaCodec cannot decode the track.
-        val renderersFactory = NextRenderersFactory(appContext)
+        val renderersFactory = object : NextRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: android.content.Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink? {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audioDelayProcessor))
+                    .build()
+            }
+        }
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setMediaCodecSelector(dvFallbackSelector)
             .setEnableDecoderFallback(true)
@@ -902,6 +916,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             val savedConfig = preferencesRepo.svpConfigFlow.first()
             _uiState.update { it.copy(svpConfig = savedConfig) }
             audioEnhancement.applyConfig(savedConfig.audioEnhancement)
+            audioDelayProcessor.setDelayMs(savedConfig.audioEnhancement.audioDelayMs)
         }
         viewModelScope.launch {
             val savedTheme = preferencesRepo.themeModeFlow.first()
@@ -1208,6 +1223,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         val next = transform(_uiState.value.svpConfig.audioEnhancement).sanitized()
         updateSvpConfig { it.copy(audioEnhancement = next) }
         audioEnhancement.applyConfig(next)
+        audioDelayProcessor.setDelayMs(next.audioDelayMs)
     }
 
     fun setAudioEnhancementPreset(preset: AudioPreset) {

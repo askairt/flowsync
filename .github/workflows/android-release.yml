@@ -1,55 +1,31 @@
 name: Android Release APK
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to build and attach the signed APK to (e.g. v1.4.0)"
-        required: true
+      custom_version:
+        description: "Release version in YYMMDD-HHMM form (optional; generated from the current UTC minute if empty)"
+        required: false
+        default: ""
         type: string
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
 
 jobs:
   release-apk:
-    name: Build & Upload Signed Release APK
+    name: Build & Publish Signed Release APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
-      - name: Determine release tag
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          TAG="${INPUT_TAG:-$EVENT_TAG}"
-          if [ -z "$TAG" ]; then
-            echo "No release tag resolved."
-            exit 1
-          fi
-          # v1.5.0 -> VERSION_NAME=1.5.0, VERSION_CODE=10500 (major*10000 + minor*100 + patch)
-          VERSION_NAME="$(printf '%s' "$TAG" | sed -E 's/^[vV]//')"
-          if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "Release tag '$TAG' is not semantic (expected vMAJOR.MINOR.PATCH)."
-            exit 1
-          fi
-          MAJOR="$(printf '%s' "$VERSION_NAME" | cut -d. -f1)"
-          MINOR="$(printf '%s' "$VERSION_NAME" | cut -d. -f2)"
-          PATCH="$(printf '%s' "$VERSION_NAME" | cut -d. -f3)"
-          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "Building FlowSync ${VERSION_NAME} (${VERSION_CODE})"
-
-      - name: Checkout release tag
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -66,34 +42,165 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.custom_version }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          chmod +x scripts/release-version.sh
+          ./scripts/release-version.sh
+
+      - name: Verify changelog entry
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! grep -Fq "## [${VERSION_NAME}]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${VERSION_NAME}]' section; add release notes before pushing tag v${VERSION_NAME}" >&2
+            exit 1
+          fi
+
       - name: Decode release keystore
+        shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
-            echo "RELEASE_KEYSTORE_BASE64 secret is not configured."
+            echo "::error::RELEASE_KEYSTORE_BASE64 secret is not configured." >&2
             exit 1
           fi
-          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
 
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
       - name: Build Signed Release APK
+        shell: bash
         env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
         run: |
+          set -euxo pipefail
           ./gradlew :app:assembleRelease --stacktrace \
-            -PversionName="${{ steps.meta.outputs.version_name }}" \
-            -PversionCode="${{ steps.meta.outputs.version_code }}"
+            -PversionName="$VERSION_NAME" \
+            -PversionCode="$VERSION_CODE"
 
-      - name: Upload Signed Release APK to GitHub Release
+      - name: Prepare release assets and notes
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
         run: |
-          APK_OUT="flowsync-${TAG}-release.apk"
-          cp app/build/outputs/apk/release/app-release.apk "${APK_OUT}"
-          gh release upload "${TAG}" "${APK_OUT}" --clobber
+          set -euo pipefail
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Release APK not found at $APK_SRC" >&2
+            exit 1
+          fi
+          APK_ASSET="flowsync-v${VERSION_NAME}-release.apk"
+          cp "$APK_SRC" "$APK_ASSET"
+
+          sha256sum "$APK_ASSET" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          awk -v ver="$VERSION_NAME" '
+            $0 ~ ("^## \\[" ver "\\]") {flag=1; next}
+            flag && /^## \[/ {exit}
+            flag {print}
+          ' CHANGELOG.md > release-notes.md
+
+          if [ -s release-notes.md ]; then
+            {
+              printf '\n## Release assets\n\n'
+              printf -- '- `%s`: FlowSync signed release APK\n' "$APK_ASSET"
+              printf -- '- `SHA256SUMS.txt`: SHA-256 checksums for all assets\n\n'
+              printf 'Verify downloads with `sha256sum -c SHA256SUMS.txt`.\n'
+            } >> release-notes.md
+          else
+            : > release-notes.md
+          fi
+          ls -la "$APK_ASSET" SHA256SUMS.txt release-notes.md
+
+      - name: Verify APK signature
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          APK_ASSET="flowsync-v${VERSION_NAME}-release.apk"
+          echo "Verifying signature: $APK_ASSET"
+          "$BT/apksigner" verify --verbose --print-certs "$APK_ASSET"
+
+      - name: Verify release metadata
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APP_PACKAGE: com.aistudio.flowsync.xvmkqr
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          AAPT2="$BT/aapt2"
+          if [ ! -x "$AAPT2" ]; then
+            echo "::error::aapt2 not found at $AAPT2; cannot verify release metadata" >&2
+            exit 1
+          fi
+          APK_ASSET="flowsync-v${VERSION_NAME}-release.apk"
+          badging="$("$AAPT2" dump badging "$APK_ASSET")"
+          package_line="$(printf '%s\n' "$badging" | grep -m 1 '^package: ' || true)"
+          if [ -z "$package_line" ]; then
+            echo "::error::Could not read package metadata from $APK_ASSET" >&2
+            exit 1
+          fi
+          got_pkg="$(printf '%s\n' "$package_line" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          got_code="$(printf '%s\n' "$package_line" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          got_name="$(printf '%s\n' "$package_line" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          echo "App: package=$got_pkg versionName=$got_name versionCode=$got_code"
+          if [ "$got_pkg" != "$APP_PACKAGE" ]; then
+            echo "::error::packageName '$got_pkg' does not match expected '$APP_PACKAGE'" >&2
+            exit 1
+          fi
+          if [ "$got_name" != "$VERSION_NAME" ]; then
+            echo "::error::versionName '$got_name' does not match expected '$VERSION_NAME'" >&2
+            exit 1
+          fi
+          if [ "$got_code" != "$VERSION_CODE" ]; then
+            echo "::error::versionCode '$got_code' does not match expected '$VERSION_CODE'" >&2
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION_NAME: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euxo pipefail
+          TARGET_ARGS=()
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TARGET_ARGS=(--target "$GITHUB_SHA")
+          fi
+          ASSETS=(
+            "flowsync-v${VERSION_NAME}-release.apk#FlowSync APK"
+            "SHA256SUMS.txt#SHA-256 checksums"
+          )
+          if [ -s release-notes.md ]; then
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "FlowSync $TAG" --notes-file release-notes.md "${TARGET_ARGS[@]}"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "FlowSync $TAG" --generate-notes "${TARGET_ARGS[@]}"
+          else
+            echo "::error::Release notes for $TAG are missing; add a '## [$VERSION_NAME]' section to CHANGELOG.md" >&2
+            exit 1
+          fi

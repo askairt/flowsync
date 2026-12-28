@@ -984,6 +984,14 @@ private fun MotionTuningContent(
         tag = "quick_show_vectors_switch"
     )
 
+    LabSwitchRow(
+        title = stringResource(R.string.label_smart_anime_cadence),
+        subtitle = stringResource(R.string.subtitle_smart_anime_cadence),
+        checked = config.smartAnimeCadenceEnabled,
+        onCheckedChange = { checked -> onUpdateSvpConfig { it.copy(smartAnimeCadenceEnabled = checked) } },
+        tag = "smart_anime_cadence_switch"
+    )
+
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
     val smoothnessPct = (config.motionSmoothness * 100).roundToInt()

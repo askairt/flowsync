@@ -76,6 +76,7 @@ This document gives AI coding agents everything needed to safely understand, mod
 - **State & Architecture**: Unidirectional data flow (`FlowSyncViewModel` -> `StateFlow<FlowSyncUiState>` -> `collectAsStateWithLifecycle()`).
 - **UI Testability**: Add `Modifier.testTag("snake_case_name")` to interactive controls and HUD badges; place user-facing strings in `app/src/main/res/values/strings.xml` and icons via Material Icons (`Icons.AutoMirrored` for directional arrows/volume).
 - **Storage & Permissions**: Never request storage/media permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_*`). Always use `ActivityResultContracts.OpenDocument()` for local videos and subtitles.
+- **Release Versioning (CineraTV Rules)**: Never use semver tags for new releases. All releases use UTC timestamp versions `YYMMDD-HHMM` (tag `vYYMMDD-HHMM`), with `versionCode = (YY - 20) * 100000000 + MMDD * 10000 + HHMM` resolved by `scripts/release-version.sh`. Before pushing a `vYYMMDD-HHMM` tag, add a matching `## [YYMMDD-HHMM]` section to `CHANGELOG.md`. Default local values live in `gradle.properties` (`flowsync.versionName` / `flowsync.versionCode`).
 
 ---
 

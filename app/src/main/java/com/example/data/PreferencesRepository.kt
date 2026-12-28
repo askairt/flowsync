@@ -62,6 +62,7 @@ class PreferencesRepository(private val context: Context) {
         val VIDEO_ENHANCE = stringPreferencesKey("video_enhance_config")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
         val SKIP_INTRO_FALLBACK_SECONDS = intPreferencesKey("skip_intro_fallback_seconds")
+        val SMART_ANIME_CADENCE = booleanPreferencesKey("smart_anime_cadence_enabled")
     }
 
     val svpConfigFlow: Flow<SvpConfig> = context.flowSyncDataStore.data.map { prefs ->
@@ -116,7 +117,9 @@ class PreferencesRepository(private val context: Context) {
             skipIntroFallbackSeconds = listOf(30, 60, 85, 90).let { allowed ->
                 val saved = prefs[Keys.SKIP_INTRO_FALLBACK_SECONDS] ?: 85
                 if (saved in allowed) saved else 85
-            }
+            },
+            smartAnimeCadenceEnabled = prefs[Keys.SMART_ANIME_CADENCE]
+                ?: (profile == SvpProfile.ANIME)
         )
     }
 
@@ -203,6 +206,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.SKIP_INTRO_FALLBACK_SECONDS] = listOf(30, 60, 85, 90).let { allowed ->
                 config.skipIntroFallbackSeconds.takeIf { it in allowed } ?: 85
             }
+            prefs[Keys.SMART_ANIME_CADENCE] = config.smartAnimeCadenceEnabled
         }
     }
 

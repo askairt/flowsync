@@ -24,6 +24,12 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.Surface
 import androidx.core.content.FileProvider
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.SvpConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -101,6 +107,11 @@ class ClipExporter(private val context: Context) {
         private const val MAX_FLOW_U = BM_RADIUS / BM_W
         private const val MAX_FLOW_V = BM_RADIUS / BM_H
         private const val CUT_THRESHOLD = 0.14f
+
+        fun isManifestStream(uri: String): Boolean {
+            val lower = uri.lowercase()
+            return lower.contains(".m3u8") || lower.contains(".mpd")
+        }
     }
 
     suspend fun export(
@@ -143,12 +154,17 @@ class ClipExporter(private val context: Context) {
 
         try {
             coroutineContext.ensureActive()
-            val lowerUri = request.sourceUri.lowercase()
-            if (lowerUri.contains(".m3u8") || lowerUri.contains(".mpd")) {
-                return@withContext Result.failure(
-                    IllegalStateException(
-                        "Clip export supports local files, direct MP4/MKV/WebM URLs, and YouTube adaptive streams (HLS/DASH manifests are not supported yet)."
-                    )
+            if (isManifestStream(request.sourceUri)) {
+                return@withContext exportManifestWithExoPlayer(
+                    request = request,
+                    startUs = startUs,
+                    endUs = endUs,
+                    durationMs = durationMs,
+                    outFps = outFps,
+                    totalFrames = totalFrames,
+                    displayName = displayName,
+                    tempFile = tempFile,
+                    onProgress = onProgress
                 )
             }
             videoExtractor = createExtractor(request.sourceUri, request.headers)
@@ -586,6 +602,321 @@ class ClipExporter(private val context: Context) {
         val pbuffer: EGLSurface,
         val windowSurface: EGLSurface
     )
+
+    private suspend fun exportManifestWithExoPlayer(
+        request: ClipExportRequest,
+        startUs: Long,
+        endUs: Long,
+        durationMs: Long,
+        outFps: Int,
+        totalFrames: Int,
+        displayName: String,
+        tempFile: File,
+        onProgress: (ClipExportProgress) -> Unit
+    ): Result<ClipExportResult> {
+        var encoder: MediaCodec? = null
+        var muxer: MediaMuxer? = null
+        var surfaceTexture: SurfaceTexture? = null
+        var decoderSurface: Surface? = null
+        var encoderSurface: Surface? = null
+        var pipeline: ClipGlPipeline? = null
+        var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
+        var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+        var eglPbuffer: EGLSurface = EGL14.EGL_NO_SURFACE
+        var eglEncoderSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+        var muxerStarted = false
+        var headlessPlayer: ExoPlayer? = null
+
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val rawW = request.videoWidth.coerceAtLeast(240)
+        val rawH = request.videoHeight.coerceAtLeast(240)
+        val longEdge = max(rawW, rawH)
+        val scale = if (longEdge > 1920) 1920f / longEdge else 1f
+        val baseOutW = ((rawW * scale).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt()
+        val baseOutH = ((rawH * scale).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt()
+
+        try {
+            val encoderMime = resolveEncoderMime(ClipExportMath.preset(baseOutW, baseOutH, outFps).mimeType, baseOutW, baseOutH)
+            var outW = baseOutW
+            var outH = baseOutH
+            var configuredOutFps = outFps
+            val candidates = listOf(
+                Triple(baseOutW, baseOutH, outFps),
+                Triple(
+                    ((baseOutW * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((baseOutH * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    outFps
+                ),
+                Triple(baseOutW, baseOutH, 60)
+            ).distinct()
+            var configuredEncoder: MediaCodec? = null
+            var lastEncError: Throwable? = null
+            for ((cw, ch, cfps) in candidates) {
+                val candPreset = ClipExportMath.preset(cw, ch, cfps)
+                val fmt = MediaFormat.createVideoFormat(encoderMime, cw, ch).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, candPreset.videoBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, candPreset.outputFps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                val codec = runCatching { MediaCodec.createEncoderByType(encoderMime) }.getOrNull() ?: continue
+                try {
+                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    configuredEncoder = codec
+                    outW = cw
+                    outH = ch
+                    configuredOutFps = cfps
+                    break
+                } catch (t: Throwable) {
+                    lastEncError = t
+                    runCatching { codec.release() }
+                }
+            }
+            encoder = configuredEncoder
+                ?: return Result.failure(
+                    IllegalStateException("Hardware encoder rejected ${baseOutW}x${baseOutH}@${outFps}fps: ${lastEncError?.message}")
+                )
+            encoderSurface = encoder.createInputSurface()
+            encoder.start()
+
+            val eglSetup = setupEgl(encoderSurface)
+            eglDisplay = eglSetup.display
+            eglContext = eglSetup.context
+            eglPbuffer = eglSetup.pbuffer
+            eglEncoderSurface = eglSetup.windowSurface
+            if (!EGL14.eglMakeCurrent(eglDisplay, eglEncoderSurface, eglEncoderSurface, eglContext)) {
+                return Result.failure(IllegalStateException("Could not make EGL encoder surface current"))
+            }
+
+            pipeline = ClipGlPipeline(outW, outH, request.config)
+            pipeline.createOesInputSurfaceTexture()
+            surfaceTexture = pipeline.surfaceTexture
+            surfaceTexture!!.setDefaultBufferSize(rawW, rawH)
+            decoderSurface = Surface(surfaceTexture)
+            surfaceTexture.setOnFrameAvailableListener({ frameCounter.incrementAndGet() }, mainHandler)
+
+            val playerEnded = java.util.concurrent.atomic.AtomicBoolean(false)
+            val playerError = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val playerPosMs = java.util.concurrent.atomic.AtomicLong(request.startMs)
+            val readyLatch = java.util.concurrent.CountDownLatch(1)
+            val detectedVideoSize = java.util.concurrent.atomic.AtomicReference<VideoSize?>(null)
+
+            withContext(Dispatchers.Main) {
+                val httpFactory = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setDefaultRequestProperties(request.headers)
+                val player = ExoPlayer.Builder(context)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+                    .build()
+                headlessPlayer = player
+                player.volume = 0f
+                player.setVideoSurface(decoderSurface)
+                player.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED) {
+                            playerEnded.set(true)
+                        }
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        playerError.set(error)
+                        playerEnded.set(true)
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            detectedVideoSize.set(videoSize)
+                        }
+                    }
+                })
+                player.setMediaItem(MediaItem.fromUri(Uri.parse(request.sourceUri)))
+                player.prepare()
+                player.seekTo(request.startMs)
+                player.playWhenReady = true
+                readyLatch.countDown()
+            }
+            readyLatch.await()
+
+            muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outputTimes = ClipExportMath.frameSchedule(durationMs, request.sourceFps, configuredOutFps)
+            var videoTrackIndex = -1
+            val bufferInfo = MediaCodec.BufferInfo()
+            var eosSignaled = false
+
+            fun drainEncoder(waitForEos: Boolean) {
+                val enc = encoder ?: return
+                if (waitForEos && !eosSignaled) {
+                    runCatching { enc.signalEndOfInputStream() }
+                    eosSignaled = true
+                }
+                val deadline = System.currentTimeMillis() + if (waitForEos) 3_000L else 0L
+                while (true) {
+                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (waitForEos) 10_000L else 0L)
+                    when {
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!waitForEos || System.currentTimeMillis() >= deadline) return
+                        }
+                        outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                videoTrackIndex = muxer!!.addTrack(enc.outputFormat)
+                                muxer!!.start()
+                                muxerStarted = true
+                            }
+                        }
+                        outIdx >= 0 -> {
+                            val encoded = enc.getOutputBuffer(outIdx)
+                            val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                            val isEos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            if (encoded != null && bufferInfo.size > 0 && !isConfig && muxerStarted) {
+                                encoded.position(bufferInfo.offset)
+                                encoded.limit(bufferInfo.offset + bufferInfo.size)
+                                runCatching { muxer?.writeSampleData(videoTrackIndex, encoded, bufferInfo) }
+                            }
+                            enc.releaseOutputBuffer(outIdx, false)
+                            if (isEos) return
+                        }
+                        else -> return
+                    }
+                }
+            }
+
+            var renderedFrames = 0
+            var hasFirst = false
+            var lastPtsUs = startUs
+            val exportStartWallMs = System.currentTimeMillis()
+            var lastProgressAt = 0L
+            var lastSeenCounter = frameCounter.get()
+
+            fun reportProgress(renderedNow: Int) {
+                val now = System.currentTimeMillis()
+                if (now - lastProgressAt < 120L && renderedNow < totalFrames) return
+                lastProgressAt = now
+                val currentMs = ((renderedNow.toLong() * 1_000L) / configuredOutFps).coerceAtMost(durationMs)
+                onProgress(
+                    ClipExportProgress(
+                        percent = ClipExportMath.progressPercent(currentMs, durationMs),
+                        renderedFrames = renderedNow,
+                        totalFrames = totalFrames,
+                        etaSeconds = ClipExportMath.etaSeconds(currentMs, durationMs, now - exportStartWallMs),
+                        currentMs = currentMs,
+                        totalMs = durationMs
+                    )
+                )
+            }
+
+            val maxWaitMs = (durationMs * 4L).coerceIn(20_000L, 120_000L)
+            while (!playerEnded.get() && renderedFrames < totalFrames) {
+                coroutineContext.ensureActive()
+                if (System.currentTimeMillis() - exportStartWallMs > maxWaitMs) break
+
+                withContext(Dispatchers.Main) {
+                    headlessPlayer?.currentPosition?.let { playerPosMs.set(it) }
+                }
+                val currPtsUs = (playerPosMs.get() * 1_000L).coerceAtLeast(startUs)
+                val nowCounter = frameCounter.get()
+                if (nowCounter != lastSeenCounter) {
+                    lastSeenCounter = nowCounter
+                    detectedVideoSize.getAndSet(null)?.let { sz ->
+                        surfaceTexture.setDefaultBufferSize(sz.width, sz.height)
+                    }
+                    pipeline.updateDecodedFrame()
+                    if (!hasFirst) {
+                        pipeline.uploadOesToFrame(0)
+                        pipeline.uploadOesToFrame(1)
+                        lastPtsUs = currPtsUs
+                        hasFirst = true
+                    } else if (currPtsUs > lastPtsUs) {
+                        pipeline.rotateFramePair()
+                        pipeline.uploadOesToFrame(1)
+                        pipeline.computeFlowAndCut()
+                        while (renderedFrames < totalFrames) {
+                            val tUs = startUs + (renderedFrames.toLong() * 1_000_000L / configuredOutFps)
+                            if (tUs >= currPtsUs) break
+                            val alpha = ((tUs - lastPtsUs).toFloat() / (currPtsUs - lastPtsUs).toFloat()).coerceIn(0f, 1f)
+                            val tsUs = outputTimes.getOrNull(renderedFrames)?.presentationTimeUs ?: tUs
+                            pipeline.renderToEncoder(tsUs * 1_000L, alpha, alpha in 0.02f..0.98f)
+                            renderedFrames++
+                            reportProgress(renderedFrames)
+                            drainEncoder(false)
+                        }
+                        lastPtsUs = currPtsUs
+                    }
+                } else {
+                    Thread.sleep(5)
+                }
+                if (currPtsUs >= endUs + 250_000L) break
+            }
+
+            playerError.get()?.let { err ->
+                if (renderedFrames == 0) {
+                    return Result.failure(IllegalStateException("HLS/DASH export failed: ${err.localizedMessage ?: err.message}"))
+                }
+            }
+            if (hasFirst) {
+                while (renderedFrames < totalFrames) {
+                    val tUs = startUs + (renderedFrames.toLong() * 1_000_000L / configuredOutFps)
+                    val tsUs = outputTimes.getOrNull(renderedFrames)?.presentationTimeUs ?: tUs
+                    pipeline.renderToEncoder(tsUs * 1_000L, 1f, false)
+                    renderedFrames++
+                    reportProgress(renderedFrames)
+                    drainEncoder(false)
+                }
+            }
+            drainEncoder(true)
+            if (muxerStarted) {
+                runCatching { muxer?.stop() }
+                muxerStarted = false
+            }
+            if (renderedFrames <= 0) {
+                return Result.failure(IllegalStateException("HLS/DASH decoder produced no exportable frames"))
+            }
+
+            val saved = saveToMediaStore(tempFile, displayName)
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            onProgress(
+                ClipExportProgress(
+                    percent = 100,
+                    renderedFrames = totalFrames,
+                    totalFrames = totalFrames,
+                    etaSeconds = 0,
+                    currentMs = durationMs,
+                    totalMs = durationMs
+                )
+            )
+            return Result.success(
+                ClipExportResult(
+                    uriString = saved.first,
+                    displayName = displayName,
+                    durationMs = durationMs,
+                    outputFps = configuredOutFps,
+                    frameCount = renderedFrames,
+                    width = outW,
+                    height = outH,
+                    savedToMediaStore = saved.second,
+                    filePath = if (!saved.second) saved.first else null
+                )
+            )
+        } finally {
+            headlessPlayer?.let { p ->
+                val releaseLatch = java.util.concurrent.CountDownLatch(1)
+                mainHandler.post {
+                    runCatching { p.stop(); p.release() }
+                    releaseLatch.countDown()
+                }
+                releaseLatch.await(2L, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            if (muxerStarted) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { encoder?.stop() }
+            runCatching { encoder?.release() }
+            runCatching { pipeline?.release() }
+            runCatching { surfaceTexture?.setOnFrameAvailableListener(null) }
+            runCatching { surfaceTexture?.release() }
+            runCatching { decoderSurface?.release() }
+            releaseEgl(eglDisplay, eglContext, eglPbuffer, eglEncoderSurface)
+            runCatching { encoderSurface?.release() }
+        }
+    }
 
     private fun createExtractor(uriString: String, headers: Map<String, String>): MediaExtractor {
         val extractor = MediaExtractor()

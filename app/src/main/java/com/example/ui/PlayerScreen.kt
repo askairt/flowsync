@@ -151,6 +151,7 @@ import com.example.data.OnlineMediaMatch
 import com.example.data.OnlineSubtitleResult
 import com.example.data.PictureTuningConfig
 import com.example.data.QualityOption
+import com.example.data.StreamSourceType
 import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.TargetFpsMode

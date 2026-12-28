@@ -288,6 +288,11 @@ class SvpGlRenderer(
     private var cutMeanFbo = 0
     private var cutMeanTex = 0
     private var progCutMean = 0
+    private val cutMeanReadbackBuffer: ByteBuffer = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+    private var lastCutMeanDiff: Float = 1f
+    private val animeCadenceTracker = AnimeCadenceTracker()
+    private var effectivePairIntervalNs: Float = 41_666_667f
+    private var lastFlowWorkMode: FlowWorkMode = FlowWorkMode.FULL_2L
 
     // v1.7.0 compile-time present-shader variants (keyed by PresentShaderKey.variantId) and the
     // ambient glow (Ambilight) 16x9 ping-pong chain.
@@ -616,7 +621,12 @@ class SvpGlRenderer(
         val rawAlpha = if (!isPlaybackPlaying || decodedFrameCount < 2) {
             1.0f
         } else {
-            val ratio = elapsedSinceFrameNs.toFloat() / smoothedSourceIntervalNs.coerceAtLeast(8_000_000f)
+            val pairInterval = if (cfg.smartAnimeCadenceEnabled) {
+                effectivePairIntervalNs
+            } else {
+                smoothedSourceIntervalNs
+            }.coerceAtLeast(8_000_000f)
+            val ratio = elapsedSinceFrameNs.toFloat() / pairInterval
             if (ratio > 1.45f) 1.0f else ratio.coerceIn(0f, 1f)
         }
         val effectiveAlpha = if (!interpolationEnabled) 1.0f else rawAlpha
@@ -721,6 +731,7 @@ class SvpGlRenderer(
                 val storage = if (useFp16Flow) "FP16" else "8B"
                 when {
                     !thermalTier.allowsInterpolation -> "$vendor • THERMAL NATIVE"
+                    lastFlowWorkMode == FlowWorkMode.SKIP_STATIC -> "$vendor • STATIC $storage"
                     gpuFlowCoarseOnly -> "$vendor • BM1L $storage"
                     else -> "$vendor • BM2L $storage"
                 }
@@ -774,63 +785,93 @@ class SvpGlRenderer(
         lastDecodedWallNs = wallNs
         lastDecodedPtsNs = ptsNs
 
-        val prevSlot = currSlot
-        currSlot = 1 - currSlot
+        val oldCurrSlot = currSlot
+        val incomingSlot = 1 - currSlot
 
-        // Pass 1: Capture OES SurfaceTexture into full-res currSlot FBO
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameFbos[currSlot])
+        // Pass 1: Capture OES SurfaceTexture into full-res incomingSlot FBO
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameFbos[incomingSlot])
         GLES20.glViewport(0, 0, frameFboW, frameFboH)
         drawExternalToRgbaPass()
 
         if (decodedFrameCount == 0L) {
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameFbos[prevSlot])
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frameFbos[oldCurrSlot])
             GLES20.glViewport(0, 0, frameFboW, frameFboH)
             drawExternalToRgbaPass()
+            animeCadenceTracker.reset()
         }
 
         decodedFrameCount++
 
         if (decodedFrameCount >= 2L && isPlaybackPlaying) {
             if (useGpuFlow) {
-                // Two-level coarse-to-fine dense block matching (single direction only: the old
-                // bidirectional pyramid fusion is what shredded warps on Mali/Adreno).
-                //   coarse 80x45: wide diamond search over the full radius, then 3x3 median
-                //   fine  160x90: tight local refinement seeded by the upsampled coarse median
-                val tier = thermalTier
-                gpuFlowCoarseOnly = !tier.allowsFineLevel
-                if (tier.allowsInterpolation) {
-                    // Coarse packed luma: rendering LUMA_PACK at 80x45 is a bilinear downsample.
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseLumaFbo)
-                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
-                    drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
+                // Zero-stall read of the *previous* frame's completed 1x1 cut probe (mean |prev-curr|).
+                if (decodedFrameCount > 2L && cutMeanFbo != 0) {
+                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cutMeanFbo)
+                    cutMeanReadbackBuffer.rewind()
+                    GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, cutMeanReadbackBuffer)
+                    lastCutMeanDiff = (cutMeanReadbackBuffer.get(0).toInt() and 0xFF) / 255f
+                }
 
-                    // Full-resolution packed luma for refinement and the cut probe.
+                // Always pack luma and update the 1x1 cut probe from the real incoming frame vs oldCurrSlot.
+                if (thermalTier.allowsInterpolation) {
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, bmLumaFbo)
                     GLES20.glViewport(0, 0, BM_W, BM_H)
-                    drawLumaPackPass(frameTexs[prevSlot], frameTexs[currSlot])
+                    drawLumaPackPass(frameTexs[oldCurrSlot], frameTexs[incomingSlot])
 
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseFlowFbo)
-                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
-                    drawBlockMatchPass(coarseLumaTex, useFp16Flow, coarse = true)
-
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseMedianFbo)
-                    GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
-                    drawFlowMedianPass(coarseFlowTex, BM_COARSE_W, BM_COARSE_H)
-
-                    if (tier.allowsFineLevel) {
-                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
-                        GLES20.glViewport(0, 0, BM_W, BM_H)
-                        drawBlockMatchRefinePass(bmLumaTex, coarseMedianTex)
-
-                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
-                        GLES20.glViewport(0, 0, BM_W, BM_H)
-                        drawFlowMedianPass(flowFusedTex, BM_W, BM_H)
-                    }
-
-                    // 1x1 frame-level cut probe (mean |prev-curr| luma) consumed by the present pass
                     GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cutMeanFbo)
                     GLES20.glViewport(0, 0, 1, 1)
                     drawCutMeanPass(bmLumaTex)
+                }
+
+                val isAnimeMode = cfg.smartAnimeCadenceEnabled || cfg.svpProfile == com.example.data.SvpProfile.ANIME
+                var skipDuplicateSwap = false
+                if (isAnimeMode && !isLargeJump) {
+                    val decision = animeCadenceTracker.onFrame(
+                        ptsNs = if (ptsNs > 0L) ptsNs else wallNs,
+                        baseIntervalNs = smoothedSourceIntervalNs.toLong(),
+                        meanLumaDiff = lastCutMeanDiff
+                    )
+                    effectivePairIntervalNs = decision.effectiveIntervalNs.toFloat()
+                    skipDuplicateSwap = decision.isDuplicate
+                } else {
+                    effectivePairIntervalNs = smoothedSourceIntervalNs
+                    if (isLargeJump) animeCadenceTracker.reset()
+                }
+
+                if (!skipDuplicateSwap) {
+                    currSlot = incomingSlot
+                    val workMode = FlowWorkGate.decide(
+                        sourceFps = currentSourceFps(),
+                        thermalTier = thermalTier,
+                        meanLumaDiff = if (isLargeJump) 1f else lastCutMeanDiff
+                    )
+                    lastFlowWorkMode = workMode
+                    gpuFlowCoarseOnly = workMode == FlowWorkMode.COARSE_ONLY_1L
+
+                    if (thermalTier.allowsInterpolation && workMode.runsAnyFlow) {
+                        // Coarse packed luma: rendering LUMA_PACK at 80x45 is a bilinear downsample.
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseLumaFbo)
+                        GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                        drawLumaPackPass(frameTexs[oldCurrSlot], frameTexs[incomingSlot])
+
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseFlowFbo)
+                        GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                        drawBlockMatchPass(coarseLumaTex, useFp16Flow, coarse = true)
+
+                        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, coarseMedianFbo)
+                        GLES20.glViewport(0, 0, BM_COARSE_W, BM_COARSE_H)
+                        drawFlowMedianPass(coarseFlowTex, BM_COARSE_W, BM_COARSE_H)
+
+                        if (workMode.runsFineLevel) {
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowFusedFbo)
+                            GLES20.glViewport(0, 0, BM_W, BM_H)
+                            drawBlockMatchRefinePass(bmLumaTex, coarseMedianTex)
+
+                            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, flowMedianFbo)
+                            GLES20.glViewport(0, 0, BM_W, BM_H)
+                            drawFlowMedianPass(flowFusedTex, BM_W, BM_H)
+                        }
+                    }
                 }
 
                 sceneCutDetected = isLargeJump
@@ -839,6 +880,7 @@ class SvpGlRenderer(
                 // FLOW stat chase per-frame DVFS/thermal variance.
                 smoothedFlowTimeMs = smoothedFlowTimeMs * 0.94f + flowCostMs * 0.06f
             } else {
+                currSlot = incomingSlot
                 // CPU Multi-Core Backend: render tiny 128x72 luma FBO and dispatch async CPU block-matching
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, cpuLumaFbo)
                 GLES20.glViewport(0, 0, CPU_LUMA_W, CPU_LUMA_H)

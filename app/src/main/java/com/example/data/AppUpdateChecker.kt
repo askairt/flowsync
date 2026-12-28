@@ -45,10 +45,12 @@ object AppUpdateChecker {
     const val RELEASES_API = "https://api.github.com/repos/askairt/flowsync/releases/latest"
 
     /**
-     * True when [latest] is a strictly higher semver than [current].
+     * True when [latest] is a strictly higher version than [current].
      *
-     * Accepts an optional leading `v`, ignores build/pre-release suffixes and tolerates short forms
-     * ("1.5" == "1.5.0"). Non-numeric junk never wins: a malformed candidate is treated as equal.
+     * Supports both CineraTV-style timestamp versions (`YYMMDD-HHMM`, e.g. `261228-0805`) and
+     * legacy semver strings (`1.9.2`, `v1.8.2`), tolerating optional leading `v` and ignoring
+     * build/pre-release suffixes. Any timestamp version (`YYMMDD-HHMM`) is strictly newer than a
+     * legacy semver version. Non-numeric junk never wins.
      */
     fun isNewerVersion(current: String, latest: String): Boolean {
         val currentParts = parseVersion(current) ?: return false
@@ -62,10 +64,23 @@ object AppUpdateChecker {
         return false
     }
 
-    /** Numeric components of a version string, or null when nothing numeric is present. */
+    private val TIMESTAMP_VERSION_REGEX = Regex("^(\\d{6})-(\\d{4})(?:[+].*)?$")
+
+    /**
+     * Numeric components of a version string, or null when nothing numeric is present.
+     *
+     * Timestamp versions (`YYMMDD-HHMM`) become `[YYMMDD, HHMM]` so same-day builds order
+     * chronologically and automatically beat legacy semver versions like `1.9.2` (`[1, 9, 2]`).
+     */
     internal fun parseVersion(raw: String): List<Int>? {
         val trimmed = raw.trim().removePrefix("v").removePrefix("V")
         if (trimmed.isEmpty()) return null
+        val tsMatch = TIMESTAMP_VERSION_REGEX.matchEntire(trimmed)
+        if (tsMatch != null) {
+            val datePart = tsMatch.groupValues[1].toIntOrNull() ?: return null
+            val timePart = tsMatch.groupValues[2].toIntOrNull() ?: return null
+            return listOf(datePart, timePart)
+        }
         // Drop pre-release / build metadata: 1.5.0-rc1+build.7 -> 1.5.0
         val numeric = trimmed.takeWhile { it.isDigit() || it == '.' }
         val parts = numeric.split('.').filter { it.isNotEmpty() }

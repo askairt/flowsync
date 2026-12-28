@@ -3,6 +3,12 @@ plugins {
   alias(libs.plugins.kotlin.compose)
 }
 
+// Defaults come from root gradle.properties; Release CI overrides them with -PversionName / -PversionCode.
+val defaultVersionCode = (project.findProperty("flowsync.versionCode") as String?)?.toIntOrNull()
+  ?: error("flowsync.versionCode is missing from gradle.properties")
+val defaultVersionName = (project.findProperty("flowsync.versionName") as String?)
+  ?: error("flowsync.versionName is missing from gradle.properties")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -11,10 +17,9 @@ android {
     applicationId = "com.aistudio.flowsync.xvmkqr"
     minSdk = 24
     targetSdk = 36
-    // Release CI passes -PversionName=<tag without v> -PversionCode=<major*10000+minor*100+patch>.
-    // Local builds keep these defaults, so `assembleDebug` never needs extra flags.
-    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 10800
-    versionName = (project.findProperty("versionName") as String?) ?: "1.8.0"
+    // YYMMDD-HHMM versionName; versionCode uses (YY-20)MMDDHHMM to stay under Int.MAX_VALUE.
+    versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: defaultVersionCode
+    versionName = (project.findProperty("versionName") as String?) ?: defaultVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

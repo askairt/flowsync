@@ -188,6 +188,62 @@ internal fun AudioEqualizerSection(
             tag = "audio_loudness_slider"
         )
 
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Bluetooth Audio Sync Delay works independently of the EQ toggle.
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.label_audio_delay),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.subtitle_audio_delay),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = AudioLevelText.signedMs(sanitized.audioDelayMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (sanitized.audioDelayMs != 0L) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            Slider(
+                value = sanitized.audioDelayMs.toFloat(),
+                onValueChange = { raw ->
+                    val snapped = ((raw / AudioEnhancementConfig.AUDIO_DELAY_STEP_MS).roundToInt() *
+                        AudioEnhancementConfig.AUDIO_DELAY_STEP_MS)
+                        .coerceIn(
+                            AudioEnhancementConfig.MIN_AUDIO_DELAY_MS,
+                            AudioEnhancementConfig.MAX_AUDIO_DELAY_MS
+                        )
+                    onUpdateAudioEnhancement { it.withAudioDelay(snapped) }
+                },
+                valueRange = AudioEnhancementConfig.MIN_AUDIO_DELAY_MS.toFloat()..
+                    AudioEnhancementConfig.MAX_AUDIO_DELAY_MS.toFloat(),
+                steps = ((AudioEnhancementConfig.MAX_AUDIO_DELAY_MS - AudioEnhancementConfig.MIN_AUDIO_DELAY_MS) /
+                    AudioEnhancementConfig.AUDIO_DELAY_STEP_MS).toInt() - 1,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                modifier = Modifier.testTag("audio_delay_slider")
+            )
+        }
+
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
             shape = MaterialTheme.shapes.small,
@@ -284,5 +340,11 @@ internal object AudioLevelText {
         } else {
             String.format(Locale.US, "%.1f dB", db)
         }
+    }
+
+    fun signedMs(delayMs: Long): String = when {
+        delayMs > 0L -> "+${delayMs} ms"
+        delayMs < 0L -> "${delayMs} ms"
+        else -> "0 ms"
     }
 }
