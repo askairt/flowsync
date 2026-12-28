@@ -1703,6 +1703,23 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 player.playbackParameters = PlaybackParameters(_uiState.value.playbackSpeed)
                 player.prepare()
                 player.playWhenReady = autoPlay
+                if (autoPlay && media.sourceType == StreamSourceType.YOUTUBE) {
+                    val expectedStart = startPositionMs.coerceAtLeast(0L)
+                    viewModelScope.launch(Dispatchers.Main) {
+                        delay(4_500L)
+                        val p = exoPlayer
+                        if (p === player &&
+                            p.playWhenReady &&
+                            p.playbackState == Player.STATE_BUFFERING &&
+                            p.currentPosition <= expectedStart + 500L
+                        ) {
+                            Log.w(TAG, "YouTube startup buffer stall detected; nudging seek flush")
+                            activeDecoderSurface?.takeIf { it.isValid }?.let { p.setVideoSurface(it) }
+                            p.seekTo(p.currentPosition.coerceAtLeast(0L))
+                            p.play()
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -2195,19 +2212,20 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         val st = _uiState.value
         if (st.isSpeedBoostActive || st.currentMedia == null) return
         speedBeforeBoost = st.playbackSpeed
-        viewModelScope.launch(Dispatchers.Main) {
+        _uiState.update { it.copy(isSpeedBoostActive = true) }
+        viewModelScope.launch(Dispatchers.Main.immediate) {
             exoPlayer?.playbackParameters = PlaybackParameters(2.0f)
-            _uiState.update { it.copy(isSpeedBoostActive = true) }
         }
     }
 
     fun endSpeedBoost() {
         val st = _uiState.value
-        if (!st.isSpeedBoostActive) return
-        val restore = speedBeforeBoost.takeIf { it in 0.25f..4f } ?: 1.0f
-        viewModelScope.launch(Dispatchers.Main) {
-            exoPlayer?.playbackParameters = PlaybackParameters(restore)
+        val restore = speedBeforeBoost.takeIf { it in 0.25f..4f } ?: st.playbackSpeed.takeIf { it in 0.25f..4f } ?: 1.0f
+        if (st.isSpeedBoostActive) {
             _uiState.update { it.copy(isSpeedBoostActive = false) }
+        }
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            exoPlayer?.playbackParameters = PlaybackParameters(restore)
         }
     }
 

@@ -393,33 +393,48 @@ fun SvpPlayerSurface(
             }
             .pointerInput(Unit) {
                 // Hold anywhere on the fullscreen stage (when unlocked) for 2× speed boost.
+                // Uses withTimeoutOrNull so holding completely still activates 2× right at
+                // longPressTimeoutMillis, and always restores normal speed on pointer up/cancel.
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val downTime = down.uptimeMillis
+                    val timeoutMs = viewConfiguration.longPressTimeoutMillis
                     var boosting = false
                     var aborted = false
                     try {
                         while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val elapsed = change.uptimeMillis - downTime
-                            if (!boosting && !aborted && elapsed >= viewConfiguration.longPressTimeoutMillis) {
+                            val event = if (!boosting && !aborted) {
+                                val remaining = (timeoutMs - (android.os.SystemClock.uptimeMillis() - downTime)).coerceAtLeast(1L)
+                                withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                            } else {
+                                awaitPointerEvent()
+                            }
+                            if (event == null) {
+                                // Timeout reached while finger stayed still -> activate 2× boost
                                 if (latestFullscreen.value && latestGesturesEnabled.value) {
                                     boosting = true
                                     latestSpeedBoostStart.value()
                                 } else {
                                     aborted = true
                                 }
+                                continue
                             }
-                            if (boosting && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                                boosting = false
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val moved = (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                            if (moved) {
+                                if (boosting) {
+                                    boosting = false
+                                    latestSpeedBoostEnd.value()
+                                }
                                 aborted = true
-                                latestSpeedBoostEnd.value()
                             }
                         }
                     } finally {
-                        if (boosting) latestSpeedBoostEnd.value()
+                        if (boosting) {
+                            boosting = false
+                            latestSpeedBoostEnd.value()
+                        }
                     }
                 }
             }

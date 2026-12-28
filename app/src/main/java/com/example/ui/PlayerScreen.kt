@@ -1051,8 +1051,13 @@ fun PlayerScreen(
                     )
                 }
 
-                // Smart Skip Intro / configurable fallback quick-skip pill
-                if (!isPip && media != null && !uiState.isResolving && !uiState.isControlsLocked) {
+                // Smart Skip Intro / configurable fallback quick-skip pill (non-YouTube only, auto-hides after 5s)
+                if (!isPip &&
+                    media != null &&
+                    media.sourceType != StreamSourceType.YOUTUBE &&
+                    !uiState.isResolving &&
+                    !uiState.isControlsLocked
+                ) {
                     val chapterSuggestion = uiState.skipIntroSuggestion
                     val fallbackTarget = if (chapterSuggestion == null) {
                         ChapterSkip.fallbackTargetMs(
@@ -1062,7 +1067,20 @@ fun PlayerScreen(
                             chapters = uiState.chapters
                         )
                     } else null
-                    if (chapterSuggestion != null) {
+                    val activeSkipKey = when {
+                        chapterSuggestion != null -> "${media.originalUrl}|ch|${chapterSuggestion.targetMs}"
+                        fallbackTarget != null -> "${media.originalUrl}|fb"
+                        else -> null
+                    }
+                    var skipAutoHidden by remember(activeSkipKey) { mutableStateOf(false) }
+                    LaunchedEffect(activeSkipKey) {
+                        if (activeSkipKey != null) {
+                            skipAutoHidden = false
+                            delay(5_000L)
+                            skipAutoHidden = true
+                        }
+                    }
+                    if (!skipAutoHidden && chapterSuggestion != null) {
                         SkipIntroPill(
                             label = chapterSuggestion.label,
                             onClick = { onSkipIntroTo(chapterSuggestion.targetMs) },
@@ -1073,7 +1091,7 @@ fun PlayerScreen(
                                     bottom = if (effectiveControlsVisible) 96.dp else 14.dp
                                 )
                         )
-                    } else if (fallbackTarget != null) {
+                    } else if (!skipAutoHidden && fallbackTarget != null) {
                         SkipIntroPill(
                             label = "Skip Intro",
                             onClick = onSkipFallbackIntro,
