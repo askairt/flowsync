@@ -41,6 +41,8 @@ import kotlin.math.max
 data class ClipExportRequest(
     val sourceUri: String,
     val headers: Map<String, String> = emptyMap(),
+    val audioUri: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap(),
     val startMs: Long,
     val endMs: Long,
     val sourceFps: Float = 24f,
@@ -141,6 +143,14 @@ class ClipExporter(private val context: Context) {
 
         try {
             coroutineContext.ensureActive()
+            val lowerUri = request.sourceUri.lowercase()
+            if (lowerUri.contains(".m3u8") || lowerUri.contains(".mpd")) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "Clip export supports local files, direct MP4/MKV/WebM URLs, and YouTube adaptive streams (HLS/DASH manifests are not supported yet)."
+                    )
+                )
+            }
             videoExtractor = createExtractor(request.sourceUri, request.headers)
             val videoTrack = findTrack(videoExtractor, "video/")
                 ?: return@withContext Result.failure(IllegalStateException("No video track in source"))
@@ -166,21 +176,46 @@ class ClipExporter(private val context: Context) {
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             val encoderMime = resolveEncoderMime(preset.mimeType, outW, outH)
-            val finalEncFormat = if (encoderMime == preset.mimeType) {
-                encFormat
-            } else {
-                MediaFormat.createVideoFormat(encoderMime, outW, outH).apply {
+            var configuredOutW = outW
+            var configuredOutH = outH
+            var configuredOutFps = outFps
+            val candidates = listOf(
+                Triple(outW, outH, outFps),
+                Triple(((outW * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((outH * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    outFps),
+                Triple(outW, outH, 60)
+            ).distinct()
+            var configuredEncoder: MediaCodec? = null
+            var lastEncError: Throwable? = null
+            for ((cw, ch, cfps) in candidates) {
+                val candPreset = ClipExportMath.preset(cw, ch, cfps)
+                val fmt = MediaFormat.createVideoFormat(encoderMime, cw, ch).apply {
                     setInteger(
                         MediaFormat.KEY_COLOR_FORMAT,
                         MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
                     )
-                    setInteger(MediaFormat.KEY_BIT_RATE, preset.videoBitrate)
-                    setInteger(MediaFormat.KEY_FRAME_RATE, preset.outputFps)
+                    setInteger(MediaFormat.KEY_BIT_RATE, candPreset.videoBitrate)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, candPreset.outputFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 }
+                val codec = runCatching { MediaCodec.createEncoderByType(encoderMime) }.getOrNull() ?: continue
+                try {
+                    codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    configuredEncoder = codec
+                    configuredOutW = cw
+                    configuredOutH = ch
+                    configuredOutFps = cfps
+                    break
+                } catch (t: Throwable) {
+                    lastEncError = t
+                    runCatching { codec.release() }
+                }
             }
-            encoder = MediaCodec.createEncoderByType(encoderMime)
-            encoder.configure(finalEncFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            encoder = configuredEncoder
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Hardware encoder rejected ${outW}×${outH}@${outFps}fps: ${lastEncError?.message}")
+                )
             encoderSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -194,7 +229,7 @@ class ClipExporter(private val context: Context) {
                 return@withContext Result.failure(IllegalStateException("Could not make EGL encoder surface current"))
             }
 
-            pipeline = ClipGlPipeline(outW, outH, request.config)
+            pipeline = ClipGlPipeline(configuredOutW, configuredOutH, request.config)
 
             val oesTex = pipeline.createOesInputSurfaceTexture()
             surfaceTexture = pipeline.surfaceTexture
@@ -204,8 +239,8 @@ class ClipExporter(private val context: Context) {
             // --- Decoder ---------------------------------------------------------------
             decoder = MediaCodec.createDecoderByType(decoderMime)
             decoder.configure(videoFormat, decoderSurface, null, 0)
-            videoExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             videoExtractor.selectTrack(videoTrack)
+            videoExtractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             decoder.start()
             surfaceTexture!!.setOnFrameAvailableListener({ frameCounter.incrementAndGet() }, android.os.Handler(android.os.Looper.getMainLooper()))
 
@@ -214,15 +249,17 @@ class ClipExporter(private val context: Context) {
 
             // --- Muxer -----------------------------------------------------------------
             muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val audioSourceUri = request.audioUri?.takeIf { it.isNotBlank() } ?: request.sourceUri
+            val audioSourceHeaders = if (!request.audioUri.isNullOrBlank()) request.audioHeaders else request.headers
             if (audioTracks.isNotEmpty()) {
-                audioExtractor = createExtractor(request.sourceUri, request.headers)
+                audioExtractor = createExtractor(audioSourceUri, audioSourceHeaders)
                 val aTrack = findTrack(audioExtractor!!, "audio/")
                 if (aTrack != null) {
                     // Track is added once the encoder emits its output format.
                 }
             }
 
-            val outputTimes = ClipExportMath.frameSchedule(durationMs, request.sourceFps, outFps)
+            val outputTimes = ClipExportMath.frameSchedule(durationMs, request.sourceFps, configuredOutFps)
             val audioFormat = audioExtractor?.let { ex ->
                 val aTrack = findTrack(ex, "audio/")
                 if (aTrack != null) ex.getTrackFormat(aTrack) else null
@@ -584,7 +621,9 @@ class ClipExporter(private val context: Context) {
         endUs: Long
     ): List<AudioSample> {
         return runCatching {
-            val ex = createExtractor(request.sourceUri, request.headers)
+            val audioSourceUri = request.audioUri?.takeIf { it.isNotBlank() } ?: request.sourceUri
+            val audioSourceHeaders = if (!request.audioUri.isNullOrBlank()) request.audioHeaders else request.headers
+            val ex = createExtractor(audioSourceUri, audioSourceHeaders)
             try {
                 val track = findTrack(ex, "audio/") ?: return@runCatching emptyList()
                 val format = ex.getTrackFormat(track)
@@ -657,6 +696,7 @@ class ClipExporter(private val context: Context) {
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            0x3142, 1, // EGL_RECORDABLE_ANDROID (required for MediaCodec input surfaces)
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<EGLConfig>(1)

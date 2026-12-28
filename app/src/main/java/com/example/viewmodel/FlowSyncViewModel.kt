@@ -2603,9 +2603,15 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 )
             )
         }
+        val audioUri = media.audioUrl?.takeIf { it.isNotBlank() }
+        val audioHeaders = if (audioUri != null && media.sourceType == StreamSourceType.YOUTUBE) {
+            NewPipeYouTubeExtractor.buildHeadersForStreamUrl(audioUri)
+        } else headers
         val request = ClipExportRequest(
             sourceUri = sourceUri,
             headers = headers,
+            audioUri = audioUri,
+            audioHeaders = audioHeaders,
             startMs = validation.startMs,
             endMs = validation.endMs,
             sourceFps = if (st.sourceFrameRate > 1f) st.sourceFrameRate else media.reportedFps,
