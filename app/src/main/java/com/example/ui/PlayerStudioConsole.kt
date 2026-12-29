@@ -968,6 +968,66 @@ private fun MotionTuningContent(
         }
     }
 
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = "CUSTOM OP WINDOW",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = "Your own Skip Intro interval for shows without chapters or community data",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = "START",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(-1, 15, 30, 45, 60, 90).forEach { seconds ->
+                FilterChip(
+                    selected = config.customSkipStartSeconds == seconds,
+                    onClick = { onUpdateSvpConfig { it.copy(customSkipStartSeconds = seconds) } },
+                    label = { Text(if (seconds < 0) "Off" else "${seconds}s") },
+                    colors = chipColors,
+                    modifier = Modifier.testTag("custom_skip_start_$seconds")
+                )
+            }
+        }
+        Text(
+            text = "END",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(-1, 60, 90, 120, 150, 180).forEach { seconds ->
+                FilterChip(
+                    selected = config.customSkipEndSeconds == seconds,
+                    onClick = { onUpdateSvpConfig { it.copy(customSkipEndSeconds = seconds) } },
+                    label = { Text(if (seconds < 0) "Off" else "${seconds}s") },
+                    colors = chipColors,
+                    modifier = Modifier.testTag("custom_skip_end_$seconds")
+                )
+            }
+        }
+        if (config.customSkipStartSeconds >= 0 && config.customSkipEndSeconds >= 0 &&
+            config.customSkipEndSeconds <= config.customSkipStartSeconds
+        ) {
+            Text(
+                text = "End must be after start — window disabled until fixed",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+
     LabSwitchRow(
         title = stringResource(R.string.label_split_compare),
         subtitle = stringResource(R.string.subtitle_split_compare),

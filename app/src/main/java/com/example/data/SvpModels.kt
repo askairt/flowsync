@@ -59,6 +59,11 @@ enum class ComputeBackend(val label: String, val shortLabel: String, val descrip
         "CPU (Multi-Core)",
         "CPU",
         "Runs parallel Diamond-Search block-matching motion estimation across Android CPU cores with GPU frame warping."
+    ),
+    NEURAL_NNAPI(
+        "Neural (TFLite NNAPI)",
+        "NEURAL",
+        "Experimental: runs a TFLite optical-flow model (assets/models/flow_net.tflite) on the NNAPI delegate when available. Falls back to multi-core CPU block matching when no compatible model is installed."
     )
 }
 
@@ -179,7 +184,13 @@ data class PictureTuningConfig(
 enum class UpscalerMode(val label: String) {
     OFF("Off"),
     CAS_SHARP("CAS Sharp"),
-    ANIME4K_LITE("Anime4K-lite")
+    ANIME4K_LITE("Anime4K-lite"),
+    /**
+     * Experimental TFLite 2x super-resolution (assets/models/sr_x2.tflite) applied as a texture
+     * pre-pass before the fused present shader. Without a compatible model it degrades to CAS
+     * Sharp automatically (see NeuralBackendPolicy.resolveUpscaler).
+     */
+    NEURAL_SR("Neural SR (TFLite)")
 }
 
 /** Look-up-table-free grading looks evaluated per pixel in the present shader. */
@@ -919,7 +930,11 @@ data class SvpConfig(
     /** Quick-skip mark used when a video has no chapter markers (30/60/85/90 s). */
     val skipIntroFallbackSeconds: Int = 85,
     /** Detects duplicate consecutive frames (e.g. anime on twos/threes) for smoother cadence. */
-    val smartAnimeCadenceEnabled: Boolean = false
+    val smartAnimeCadenceEnabled: Boolean = false,
+    /** User-defined OP window start in seconds; SkipHintEngine.UNSET_SECONDS (-1) disables it. */
+    val customSkipStartSeconds: Int = -1,
+    /** User-defined OP window end in seconds; must be greater than the start to offer a skip. */
+    val customSkipEndSeconds: Int = -1
 )
 
 data class GpuCapabilities(

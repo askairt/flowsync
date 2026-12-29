@@ -1117,4 +1117,15 @@ object OpticalFlowShaders {
             gl_FragColor = vec4(clamp(outColor, 0.0, 1.0), 1.0);
         }
     """
+
+    // Experimental neural SR input stage: plain bilinear copy of the current frame texture into
+    // the TFLite model's input resolution (see SvpGlRenderer.renderNeuralSrFrame).
+    const val SR_COPY_FS = """
+        precision mediump float;
+        uniform sampler2D uTex;
+        varying highp vec2 vTexCoord;
+        void main() {
+            gl_FragColor = texture2D(uTex, vTexCoord);
+        }
+    """
 }

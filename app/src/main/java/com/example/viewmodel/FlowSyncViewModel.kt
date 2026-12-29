@@ -979,21 +979,16 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         val st = _uiState.value
         if (st.currentMedia == null) return
         val chapterTitle = ChapterSkip.currentChapter(st.chapters, positionMs)?.title
-        val chapterSkip = ChapterSkip.detectChapterSkip(st.chapters, positionMs)
         val communityStart = communitySkipStartMs
         val communityEnd = communitySkipEndMs
-        val suggestion = chapterSkip ?: if (
-            communityStart != null && communityEnd != null &&
-            positionMs >= communityStart - 1_500L && positionMs < communityEnd &&
-            communityEnd - positionMs >= 1_000L
-        ) {
-            SkipIntroSuggestion(
-                label = "Skip Intro",
-                targetMs = communityEnd,
-                chapterTitle = "Community OP",
-                kind = com.example.data.SkipSegmentKind.INTRO
-            )
-        } else null
+        val suggestion = SkipHintEngine.evaluate(
+            chapters = st.chapters,
+            positionMs = positionMs,
+            communityStartMs = communityStart,
+            communityEndMs = communityEnd,
+            customSkipStartSec = st.svpConfig.customSkipStartSeconds,
+            customSkipEndSec = st.svpConfig.customSkipEndSeconds
+        ).suggestion
 
         val remaining = durationMs - positionMs
         val countdown = if (

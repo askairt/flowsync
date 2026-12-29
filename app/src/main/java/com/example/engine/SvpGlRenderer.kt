@@ -19,7 +19,9 @@ import com.example.data.SvpConfig
 import com.example.data.VideoColorMetadata
 import com.example.data.VideoEnhanceConfig
 import com.example.data.TargetFpsMode
+import com.example.data.UpscalerMode
 import com.example.data.VideoScaleMode
+import com.example.engine.neural.NeuralBackendManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -334,6 +336,16 @@ class SvpGlRenderer(
     @Volatile private var lastCpuSceneCut = false
     @Volatile private var lastCpuMaxFlowUv = CpuMotionEstimator.MAX_FLOW_UV
 
+    // Experimental neural super-resolution resources (TFLite 2x model, see NeuralBackendManager).
+    // All handles are 0 / null until the first NEURAL_SR frame, and reset with the GL context.
+    private var progSrCopy = 0
+    private var srInputFbo = 0
+    private var srInputTex = 0
+    private var srOutTex = 0
+    private var srOutW = 0
+    private var srOutH = 0
+    private var srReadback: ByteBuffer? = null
+
     // Ping-pong indices & frame timing state
     private var currSlot = 0
     private var decodedFrameCount = 0L
@@ -546,6 +558,13 @@ class SvpGlRenderer(
         cpuFlowTex = 0
         cpuFlowTexW = 0
         cpuFlowTexH = 0
+        progSrCopy = 0
+        srInputFbo = 0
+        srInputTex = 0
+        srOutTex = 0
+        srOutW = 0
+        srOutH = 0
+        srReadback = null
         currSlot = 0
         decodedFrameCount = 0L
         frameAvailable.set(false)
@@ -634,6 +653,17 @@ class SvpGlRenderer(
         // v1.7.0: thermally shed the expensive post effects before they ever reach the shader.
         val effectiveEnhance = ThermalPostFx.shed(cfg.videoEnhance, thermalTier)
         val hdrSource = hdrSourceDetected && effectiveEnhance.hdrToneMapEnabled
+        // Experimental neural super-resolution: when the TFLite 2x model is loaded, both ring
+        // slots are replaced by its super-resolved frame (the present pass samples it with the
+        // same UVs; flow is resolution-independent). Falls back to the raw frame on any failure.
+        val srTex = if (effectiveEnhance.upscalerMode == UpscalerMode.NEURAL_SR &&
+            decodedFrameCount > 0L &&
+            thermalTier.allowsPostEffects
+        ) {
+            renderNeuralSrFrame(frameTexs[currSlot])
+        } else {
+            0
+        }
         val videoAspect = rawW.toFloat() / rawH.toFloat()
         val viewAspect = viewportWidth.toFloat() / viewportHeight.coerceAtLeast(1).toFloat()
         val ambientActive = AmbientGlow.shouldRender(
@@ -692,8 +722,8 @@ class SvpGlRenderer(
                 }
             }
             drawMcfiPresentPass(
-                prevTex = frameTexs[prevSlot],
-                currTex = frameTexs[currSlot],
+                prevTex = if (srTex != 0) srTex else frameTexs[prevSlot],
+                currTex = if (srTex != 0) srTex else frameTexs[currSlot],
                 flowTex = activeFlowTex,
                 flowTexWidth = activeFlowTexW,
                 flowTexHeight = activeFlowTexH,
@@ -736,7 +766,12 @@ class SvpGlRenderer(
                     else -> "$vendor • BM2L $storage"
                 }
             } else {
-                "CPU • ${cfg.cpuThreads}T"
+                if (cfg.computeBackend == ComputeBackend.NEURAL_NNAPI && NeuralBackendManager.isNeuralFlowReady) {
+                    val neural = NeuralBackendManager.flowBackend
+                    "NEURAL • ${if (neural?.usesNnApi == true) "NNAPI" else "TFLITE"}"
+                } else {
+                    "CPU • ${cfg.cpuThreads}T"
+                }
             }
 
             onTelemetryUpdate(
@@ -900,17 +935,35 @@ class SvpGlRenderer(
 
                     val snapshotPrev = nextPrev
                     val snapshotCurr = nextCurr
+                    // Neural (TFLite NNAPI) flow when selected and a compatible model is loaded;
+                    // otherwise the proven multi-core diamond-search block matcher.
+                    val neuralFlow = if (cfg.computeBackend == ComputeBackend.NEURAL_NNAPI) {
+                        NeuralBackendManager.flowBackend
+                    } else {
+                        null
+                    }
                     scope.launch {
                         try {
-                            val result = cpuEstimator.estimateFlow(
-                                prevLuma = snapshotPrev,
-                                currLuma = snapshotCurr,
-                                width = CPU_LUMA_W,
-                                height = CPU_LUMA_H,
-                                grid = cfg.vectorGrid,
-                                sceneCutThreshold = cfg.sceneChangeThreshold,
-                                threadCount = cfg.cpuThreads
-                            )
+                            val result = if (neuralFlow != null) {
+                                neuralFlow.estimateFlow(
+                                    prevLuma = snapshotPrev,
+                                    currLuma = snapshotCurr,
+                                    width = CPU_LUMA_W,
+                                    height = CPU_LUMA_H,
+                                    grid = cfg.vectorGrid,
+                                    sceneCutThreshold = cfg.sceneChangeThreshold
+                                )
+                            } else {
+                                cpuEstimator.estimateFlow(
+                                    prevLuma = snapshotPrev,
+                                    currLuma = snapshotCurr,
+                                    width = CPU_LUMA_W,
+                                    height = CPU_LUMA_H,
+                                    grid = cfg.vectorGrid,
+                                    sceneCutThreshold = cfg.sceneChangeThreshold,
+                                    threadCount = cfg.cpuThreads
+                                )
+                            }
                             pendingCpuFlow.set(result)
                         } finally {
                             cpuJobBusy.set(false)
@@ -924,7 +977,9 @@ class SvpGlRenderer(
     private fun shouldUseGpuOpticalFlow(cfg: SvpConfig): Boolean {
         return when (cfg.computeBackend) {
             ComputeBackend.GPU_GLES3_ADRENO -> gpuFlowHealthy
-            ComputeBackend.CPU_MULTICORE -> false
+            // NEURAL_NNAPI reuses the async CPU-style flow upload path (128x72 luma -> model ->
+            // RGBA8 field), so it never runs the GLES block matcher either.
+            ComputeBackend.CPU_MULTICORE, ComputeBackend.NEURAL_NNAPI -> false
             ComputeBackend.AUTO_HYBRID -> gpuFlowHealthy && !detectedCapabilities.isSoftwareRenderer
         }
     }
@@ -1746,6 +1801,7 @@ class SvpGlRenderer(
         )
         progAmbientDownsample = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.AMBIENT_DOWNSAMPLE_FS)
         progAmbientPresent = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.AMBIENT_PRESENT_FS)
+        progSrCopy = linkProgram(OpticalFlowShaders.SIMPLE_QUAD_VS, OpticalFlowShaders.SR_COPY_FS)
         presentVariantPrograms.clear()
         presentFlowTexSizeLocs.clear()
         if (isProgramLinked(progMcfiPresent)) {
@@ -1804,6 +1860,68 @@ class SvpGlRenderer(
         ambientTexB = b.second
         ambientNewestIsA = false
         ambientHasFrame = false
+    }
+
+    /**
+     * Experimental neural super-resolution stage: copies [srcTex] into the TFLite model's input
+     * resolution, runs the 2x model and uploads the result. Returns the SR texture id, or 0 when
+     * the model is absent / inference failed so the caller presents the raw frame instead.
+     */
+    private fun renderNeuralSrFrame(srcTex: Int): Int {
+        val backend = NeuralBackendManager.superResolutionBackend ?: return 0
+        if (progSrCopy == 0 || srcTex == 0) return 0
+        val inW = backend.inputWidth
+        val inH = backend.inputHeight
+        val readback = srReadback?.takeIf { it.capacity() == inW * inH * 4 }
+            ?: ByteBuffer.allocateDirect(inW * inH * 4).order(ByteOrder.nativeOrder()).also { srReadback = it }
+        if (srInputFbo == 0) {
+            val pair = createFboWithTexture(inW, inH, fp16 = false)
+            srInputFbo = pair.first
+            srInputTex = pair.second
+        }
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, srInputFbo)
+        GLES20.glViewport(0, 0, inW, inH)
+        GLES20.glUseProgram(progSrCopy)
+        bindQuad(progSrCopy)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srcTex)
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(progSrCopy, "uTex"), 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        val pixels = ByteArray(inW * inH * 4)
+        readback.rewind()
+        GLES20.glReadPixels(0, 0, inW, inH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, readback)
+        readback.rewind()
+        readback.get(pixels)
+
+        val out = backend.superResolve(pixels) ?: return 0
+        if (srOutTex == 0 || srOutW != backend.outputWidth || srOutH != backend.outputHeight) {
+            if (srOutTex != 0) {
+                GLES20.glDeleteTextures(1, intArrayOf(srOutTex), 0)
+            }
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            srOutTex = ids[0]
+            srOutW = backend.outputWidth
+            srOutH = backend.outputHeight
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srOutTex)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                srOutW, srOutH, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(out)
+            )
+        } else {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, srOutTex)
+            GLES20.glTexSubImage2D(
+                GLES20.GL_TEXTURE_2D, 0, 0, 0,
+                srOutW, srOutH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(out)
+            )
+        }
+        return srOutTex
     }
 
     private fun linkProgram(vsSource: String, fsSource: String): Int {

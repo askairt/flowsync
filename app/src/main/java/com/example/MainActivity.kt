@@ -44,6 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateDownloadState
 import com.example.data.TargetFpsMode
+import com.example.engine.neural.NeuralBackendManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -80,6 +81,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerPipReceiver()
+        // Load optional TFLite models (assets/models/*.tflite) in the background; absent models
+        // leave the proven GPU/CPU pipelines untouched (see NeuralBackendManager).
+        NeuralBackendManager.warmUp(application)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(
                 android.graphics.Color.TRANSPARENT,

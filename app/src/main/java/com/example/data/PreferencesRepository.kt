@@ -62,6 +62,8 @@ class PreferencesRepository(private val context: Context) {
         val VIDEO_ENHANCE = stringPreferencesKey("video_enhance_config")
         val WATCH_PROGRESS = stringPreferencesKey("watch_progress_json")
         val SKIP_INTRO_FALLBACK_SECONDS = intPreferencesKey("skip_intro_fallback_seconds")
+        val CUSTOM_SKIP_START_SECONDS = intPreferencesKey("custom_skip_start_seconds")
+        val CUSTOM_SKIP_END_SECONDS = intPreferencesKey("custom_skip_end_seconds")
         val SMART_ANIME_CADENCE = booleanPreferencesKey("smart_anime_cadence_enabled")
     }
 
@@ -119,7 +121,9 @@ class PreferencesRepository(private val context: Context) {
                 if (saved in allowed) saved else 85
             },
             smartAnimeCadenceEnabled = prefs[Keys.SMART_ANIME_CADENCE]
-                ?: (profile == SvpProfile.ANIME)
+                ?: (profile == SvpProfile.ANIME),
+            customSkipStartSeconds = prefs[Keys.CUSTOM_SKIP_START_SECONDS] ?: -1,
+            customSkipEndSeconds = prefs[Keys.CUSTOM_SKIP_END_SECONDS] ?: -1
         )
     }
 
@@ -207,6 +211,11 @@ class PreferencesRepository(private val context: Context) {
                 config.skipIntroFallbackSeconds.takeIf { it in allowed } ?: 85
             }
             prefs[Keys.SMART_ANIME_CADENCE] = config.smartAnimeCadenceEnabled
+            // Custom OP window: -1 means "unset"; keep only sane 0..3600 s values.
+            prefs[Keys.CUSTOM_SKIP_START_SECONDS] =
+                config.customSkipStartSeconds.takeIf { it in 0..3600 } ?: -1
+            prefs[Keys.CUSTOM_SKIP_END_SECONDS] =
+                config.customSkipEndSeconds.takeIf { it in 0..3600 } ?: -1
         }
     }
 

@@ -4,6 +4,29 @@ All notable changes to FlowSync are documented in this file.
 Starting after `v1.9.2`, releases follow the CineraTV timestamp versioning rule:
 `YYMMDD-HHMM` in UTC (`vYYMMDD-HHMM` tag), with `versionCode = (YY - 20) * 100000000 + MMDD * 10000 + HHMM`.
 
+## [Unreleased]
+
+### Added
+
+- **TFLite/NNAPI neural backend for optical flow (`engine/neural/`)**: `ComputeBackend.NEURAL_NNAPI` ("Neural (TFLite NNAPI)") selectable in Engine Lab (MODEL READY / NO MODEL badge). `TfliteFlowBackend` contracts FLOAT32 `[1,H,W,2]` luma pair → `[1,gh,gw,2]` UV flow from `assets/models/flow_net.tflite`, enabling the NNAPI delegate when available and writing straight into the existing packed-RG16 flow texture. Absent model, load failure, or inference error falls back to the proven multi-core block matcher (`NeuralBackendPolicy.resolveFlowBackend` → `CPU_MULTICORE`) and never stalls playback; the async flow path and `FlowWorkGate` thermal gating are unchanged.
+- **Neural super-resolution toggle (`UpscalerMode.NEURAL_SR`)**: opt-in "Neural SR (TFLite)" upscaler in the Quick Enhance strip backed by `TfliteSuperResolutionBackend` (`assets/models/sr_x2.tflite`, `[1,H,W,3]` → `[1,2H,2W,3]`); degrades to CAS Sharp when no model is installed (`NeuralBackendPolicy.resolveUpscaler`) and is shed first under thermal pressure (`ThermalPostFx.shed`).
+- **Skip hint engine (`viewmodel/SkipHintEngine.kt`)**: pure, unit-tested priority resolution of chapter → community OP → custom OP window skip candidates, with a 1.5 s lead-in before window start and a 1 s minimum-remaining guard; extracted from `FlowSyncViewModel` so the priority chain is testable without a player.
+- **User-defined OP window**: "Custom OP window" chips in Engine Lab (start Off/15/30/45/60/90 s, end Off/60/90/120/150/180 s) persisted via `PreferencesRepository` (`customSkipStartSeconds`/`customSkipEndSeconds`, sanity-clamped to 0..3600 s), feeding `SkipHintEngine` as the third-priority candidate.
+- **Community skip TTL cache (`CommunitySkipService`)**: opening-window responses (including misses) memoized per title+season+episode for 6 hours, max 64 entries with overflow eviction, so re-opening a video never re-queries AniSkip/Jikan.
+- **Golden-frame regression tests (`FlowSyncNeuralAndSkipUnitTest`)**: 15 JVM tests pinning `CpuMotionEstimator` golden +4 px shift decoding, `NeuralFlowEncoder` encode/resample/mean-diff golden values, `NeuralBackendPolicy` fallbacks, `FlowWorkGate` matrix, `AnimeCadenceTracker` twos-stretch cadence, `ThermalPostFx` shed order, Neural SR shader-variant sharing, `SkipHintEngine` priority rules, and `CommunitySkipService.cacheKey` normalization.
+- **`docs/SystemWideFrameGen.md`**: design sketch for system-wide frame generation via MediaProjection capture into the existing flow pipeline (design only; not implemented).
+
+### Changed
+
+- **Dependencies pruned**: removed unused Room, Firebase (BoM), CameraX, Retrofit/Moshi, Location, and GoogleID entries from `libs.versions.toml` (none were referenced from `app/`).
+- **Compose BOM** bumped `2024.09.00` → `2025.06.00` (latest line compatible with `compileSdk 36`; 2026.x BOMs require compileSdk 37).
+- **CI**: the Robolectric UI smoke test step is no longer `continue-on-error` — UI regressions now fail the build.
+- `AGENTS.md` "Next Areas" refreshed: PiP, resume position, benchmark/auto-tuner and playlist queue are shipped; next areas are ViewModel decomposition, neural model authoring, and the frame-gen spike.
+
+### Notes
+
+- Neural features require model files to be dropped into `app/src/main/assets/models/` (`flow_net.tflite`, `sr_x2.tflite`); without them Engine Lab shows "NO MODEL", the flow backend runs CPU block matching, and the SR toggle degrades to CAS Sharp — playback behavior is otherwise unchanged. `NeuralBackendManager.warmUp` loads whichever models are present at startup.
+
 ## [261228-0829] - 2026-12-28
 
 ### Added

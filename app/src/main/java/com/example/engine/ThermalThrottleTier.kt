@@ -63,8 +63,16 @@ object ThermalPostFx {
     fun shed(config: VideoEnhanceConfig, tier: ThermalThrottleTier): VideoEnhanceConfig {
         val clean = config.sanitized()
         if (tier.allowsPostEffects) return clean
+        // Neural SR is the heaviest post effect of all (per-frame TFLite inference), so it sheds
+        // first together with Anime4K-lite; NEURAL_SR then decodes as CAS Sharp downstream.
         val shedHeavy = clean.copy(
-            upscalerMode = if (clean.upscalerMode == UpscalerMode.ANIME4K_LITE) UpscalerMode.OFF else clean.upscalerMode,
+            upscalerMode = if (clean.upscalerMode == UpscalerMode.ANIME4K_LITE ||
+                clean.upscalerMode == UpscalerMode.NEURAL_SR
+            ) {
+                UpscalerMode.OFF
+            } else {
+                clean.upscalerMode
+            },
             debandEnabled = false,
             ambientGlowEnabled = false
         )

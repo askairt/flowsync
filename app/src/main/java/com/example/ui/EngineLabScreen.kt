@@ -72,6 +72,7 @@ import com.example.data.MotionVectorGrid
 import com.example.data.SvpConfig
 import com.example.data.SvpProfile
 import com.example.data.TargetFpsMode
+import com.example.engine.neural.NeuralBackendManager
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -287,6 +288,8 @@ fun EngineLabScreen(
                         ComputeBackend.entries.forEachIndexed { index, backend ->
                             val selected = config.computeBackend == backend
                             val badgeLabel = when {
+                                backend == ComputeBackend.NEURAL_NNAPI ->
+                                    if (NeuralBackendManager.isNeuralFlowReady) "MODEL READY" else "NO MODEL"
                                 backend == ComputeBackend.AUTO_HYBRID -> "SMART"
                                 backend == capabilities.recommendedBackend -> "OPTIMAL"
                                 else -> null
