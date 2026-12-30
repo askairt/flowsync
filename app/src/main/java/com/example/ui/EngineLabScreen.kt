@@ -314,6 +314,11 @@ fun EngineLabScreen(
                 }
             }
 
+            // 3b. Neural model catalog: import/download/remove tflite models (Studio Lab)
+            item {
+                NeuralModelsSection()
+            }
+
             // 4. Everyday essentials: on/off, motion profile, target cadence
             item {
                 // Compact header on purpose: a full LabSection title here made the card the

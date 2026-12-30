@@ -21,8 +21,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -34,11 +37,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -56,12 +62,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.engine.ClipExportMath
+import com.example.engine.ClipExportRangeMode
 import com.example.data.ResolvedMedia
 import com.example.data.StoryboardMath
 import com.example.data.StreamSourceType
@@ -361,11 +371,258 @@ private fun DrawScope.drawCroppedBitmap(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Dedicated export sheet: pick a range (A–B, whole video, or a typed custom
+// start + duration) and an output cadence, then hand the choice to the
+// ViewModel. Engine Lab mode pre-fills the sheet from the player's timeline.
+data class ClipExportChoice(
+    val mode: ClipExportRangeMode,
+    val outputFps: Int,
+    val customStartMs: Long = 0L,
+    val customDurationMs: Long = 0L
+)
+
+/**
+ * Setup form shown before an export starts: pick a range (A–B, whole video,
+ * or a typed custom start + duration), pick 60/120 FPS, and confirm. The sheet
+ * previews the resolved span through [ClipExportMath] so the 30 s cap is
+ * visible before the render starts. A–B defaults to checked when both points
+ * are set; otherwise the sheet opens on Whole video.
+ */
+@Composable
+internal fun ClipExportSetupContent(
+    durationMs: Long,
+    positionMs: Long,
+    abStartMs: Long?,
+    abEndMs: Long?,
+    onConfirm: (ClipExportChoice) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasAb = abStartMs != null && abEndMs != null && abEndMs > abStartMs
+    var mode by remember {
+        mutableStateOf(if (hasAb) ClipExportRangeMode.A_B else ClipExportRangeMode.WHOLE_VIDEO)
+    }
+    var outputFps by remember { mutableIntStateOf(60) }
+    var startText by remember(abStartMs) { mutableStateOf(formatTimestamp(abStartMs ?: positionMs.coerceAtLeast(0L))) }
+    var durationText by remember { mutableStateOf("10") }
+
+    val customStartMs = remember(startText) { parseExportTimeMs(startText) ?: 0L }
+    val customDurationMs = remember(durationText) {
+        (durationText.trim().toDoubleOrNull() ?: 0.0).let { (it * 1000).toLong() }
+    }
+    val preview = remember(mode, durationMs, abStartMs, abEndMs, customStartMs, customDurationMs) {
+        ClipExportMath.resolveRange(mode, durationMs, abStartMs, abEndMs, customStartMs, customDurationMs)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.title_export_setup),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = stringResource(R.string.label_export_setup_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        // Range radio list
+        ClipExportRangeOption(
+            selected = mode == ClipExportRangeMode.A_B,
+            title = stringResource(R.string.label_export_range_ab),
+            subtitle = if (hasAb) {
+                "${formatTimestamp(abStartMs!!)} → ${formatTimestamp(abEndMs!!)}"
+            } else {
+                stringResource(R.string.label_export_range_ab_missing)
+            },
+            tag = "export_range_ab",
+            onSelect = { mode = ClipExportRangeMode.A_B }
+        )
+        ClipExportRangeOption(
+            selected = mode == ClipExportRangeMode.WHOLE_VIDEO,
+            title = stringResource(R.string.label_export_range_whole),
+            subtitle = "${stringResource(R.string.label_export_range_whole_hint)} ${formatTimestamp(durationMs)}",
+            tag = "export_range_whole",
+            onSelect = { mode = ClipExportRangeMode.WHOLE_VIDEO }
+        )
+        ClipExportRangeOption(
+            selected = mode == ClipExportRangeMode.CUSTOM,
+            title = stringResource(R.string.label_export_range_custom),
+            subtitle = stringResource(R.string.label_export_range_custom_hint),
+            tag = "export_range_custom",
+            onSelect = { mode = ClipExportRangeMode.CUSTOM }
+        )
+        if (mode == ClipExportRangeMode.CUSTOM) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = startText,
+                    onValueChange = { startText = it },
+                    label = { Text(stringResource(R.string.label_export_custom_start)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    modifier = Modifier.weight(1f).testTag("export_custom_start_input")
+                )
+                OutlinedTextField(
+                    value = durationText,
+                    onValueChange = { durationText = it },
+                    label = { Text(stringResource(R.string.label_export_custom_duration)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f).testTag("export_custom_duration_input")
+                )
+            }
+        }
+        // Output cadence
+        Text(
+            text = stringResource(R.string.label_export_output_fps),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(60, 120).forEach { fps ->
+                val selected = outputFps == fps
+                Surface(
+                    onClick = { outputFps = fps },
+                    color = if (selected) CinemaCyanAccent else MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) CinemaCyanAccent else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.testTag("export_fps_$fps")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.label_export_fps, fps),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+        // Resolved preview (mirrors the ViewModel validation)
+        Text(
+            text = if (preview.valid) preview.message else preview.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (preview.valid) MaterialTheme.colorScheme.onSurfaceVariant else CinemaSignalAccent,
+            modifier = Modifier.testTag("export_setup_preview")
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = {
+                    onConfirm(
+                        ClipExportChoice(
+                            mode = mode,
+                            outputFps = outputFps,
+                            customStartMs = customStartMs,
+                            customDurationMs = customDurationMs
+                        )
+                    )
+                },
+                enabled = preview.valid,
+                modifier = Modifier.testTag("export_confirm_button")
+            ) {
+                Text(stringResource(R.string.action_export_start))
+            }
+            OutlinedButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("export_setup_cancel_button")
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipExportRangeOption(
+    selected: Boolean,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onSelect: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
+            .padding(vertical = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        RadioButton(selected = selected, onClick = onSelect)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Parses a typed export start: bare seconds (`90`), `mm:ss`, or `hh:mm:ss`.
+ * Returns null for text that is not a time at all, so the preview can show the
+ * validation error instead of silently exporting from 0.
+ */
+internal fun parseExportTimeMs(text: String): Long? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return null
+    val parts = trimmed.split(':')
+    if (parts.size > 3) return null
+    var totalSeconds = 0L
+    for ((index, part) in parts.withIndex()) {
+        val value = part.trim().toLongOrNull() ?: return null
+        if (value < 0L) return null
+        // Minutes/seconds fields are two-digit in `h:mm:ss`; a larger value in a
+        // non-leading position is still a time, just an unusual one — accept it.
+        totalSeconds = totalSeconds * 60L + value
+        if (index == 0 && parts.size == 1) {
+            // Bare seconds: totalSeconds already holds the value.
+        }
+    }
+    return totalSeconds * 1000L
+}
+
 @Composable
 internal fun ClipExportSheetContent(
     state: ClipExportUiState,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    durationMs: Long = 0L,
+    positionMs: Long = 0L,
+    abStartMs: Long? = null,
+    abEndMs: Long? = null,
+    onConfirm: (ClipExportChoice) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -377,6 +634,14 @@ internal fun ClipExportSheetContent(
     ) {
         when (state) {
             ClipExportUiState.Idle -> Unit
+            ClipExportUiState.Setup -> ClipExportSetupContent(
+                durationMs = durationMs,
+                positionMs = positionMs,
+                abStartMs = abStartMs,
+                abEndMs = abEndMs,
+                onConfirm = onConfirm,
+                onDismiss = onDismiss
+            )
             is ClipExportUiState.Running -> {
                 Text(
                     text = stringResource(R.string.title_export_clip),

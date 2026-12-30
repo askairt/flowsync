@@ -68,7 +68,13 @@ android {
     // BuildConfig.VERSION_NAME feeds the in-app update checker and the Engine Lab version row.
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      // Lets plain JVM tests (e.g. NeuralModelStoreTest) call android.util.Log without Robolectric.
+      isReturnDefaultValues = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

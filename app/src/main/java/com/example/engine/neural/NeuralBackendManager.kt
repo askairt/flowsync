@@ -29,10 +29,10 @@ interface NeuralFlowBackend {
  * Process-wide holder for the optional TFLite neural backends.
  *
  * No model is bundled: [warmUp] looks for `assets/models/flow_net.tflite` and
- * `assets/models/sr_x2.tflite` and stays silent (null backends) when they are absent, so the
- * engine keeps running the proven GPU/CPU block matcher and CAS shader path. Drop a compatible
- * model into `app/src/main/assets/models/` to activate the neural backends — see
- * [NeuralBackendPolicy] for the exact tensor contract.
+ * `assets/models/sr_x2.tflite`, falling back to user-installed files in `filesDir/models`
+ * (Studio Lab import/download), and stays silent (null backends) when both are absent, so the
+ * engine keeps running the proven GPU/CPU block matcher and CAS shader path. See
+ * [NeuralFlowPolicy] for the exact tensor contract.
  */
 object NeuralBackendManager {
 
@@ -66,6 +66,13 @@ object NeuralBackendManager {
                     "sr=${if (superResolutionBackend != null) "ready" else "absent"}"
             )
         }
+    }
+
+    /** Releases and reloads both backends; call after a model is imported or deleted. */
+    fun refresh(context: Context) {
+        val appContext = context.applicationContext
+        releaseAll()
+        warmUp(appContext)
     }
 
     /** Test/teardown hook: releases both backends and re-arms [warmUp]. */

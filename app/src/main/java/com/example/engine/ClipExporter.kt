@@ -200,7 +200,13 @@ class ClipExporter(private val context: Context) {
                 Triple(((outW * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
                     ((outH * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
                     outFps),
-                Triple(outW, outH, 60)
+                Triple(outW, outH, 60),
+                Triple(((outW * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((outH * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    60),
+                Triple(((outW * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((outH * 720f / max(outW, outH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    30)
             ).distinct()
             var configuredEncoder: MediaCodec? = null
             var lastEncError: Throwable? = null
@@ -214,6 +220,11 @@ class ClipExporter(private val context: Context) {
                     setInteger(MediaFormat.KEY_BIT_RATE, candPreset.videoBitrate)
                     setInteger(MediaFormat.KEY_FRAME_RATE, candPreset.outputFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                if (!encoderSupportsFormat(encoderMime, fmt)) {
+                    lastEncError = IllegalStateException("Encoder lacks support for ${cw}x${ch}@${cfps}fps ($encoderMime)")
+                    Log.w(TAG, "Skipping unsupported encoder candidate ${cw}x${ch}@${cfps}fps ($encoderMime)")
+                    continue
                 }
                 val codec = runCatching { MediaCodec.createEncoderByType(encoderMime) }.getOrNull() ?: continue
                 try {
@@ -309,7 +320,12 @@ class ClipExporter(private val context: Context) {
                 }
                 val deadline = System.currentTimeMillis() + if (waitForEos) 3_000L else 0L
                 while (true) {
-                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (waitForEos) 10_000L else 0L)
+                    val outIdx = runCatching {
+                        enc.dequeueOutputBuffer(bufferInfo, if (waitForEos) 10_000L else 0L)
+                    }.getOrElse { err ->
+                        Log.w(TAG, "Encoder dequeue failed (codec likely released after a fatal error): ${err.message}")
+                        return
+                    }
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!waitForEos || System.currentTimeMillis() >= deadline) return
@@ -484,7 +500,10 @@ class ClipExporter(private val context: Context) {
             // Drain any final EOS buffers.
             val eosDeadline = System.currentTimeMillis() + 2_000L
             while (muxerStarted && System.currentTimeMillis() < eosDeadline && encoder != null) {
-                val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 5_000L)
+                val outIdx = runCatching { encoder.dequeueOutputBuffer(bufferInfo, 5_000L) }.getOrElse { err ->
+                    Log.w(TAG, "Final encoder drain failed: ${err.message}")
+                    break
+                }
                 if (outIdx >= 0) {
                     val encoded = encoder.getOutputBuffer(outIdx)
                     val isEos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
@@ -647,7 +666,17 @@ class ClipExporter(private val context: Context) {
                     ((baseOutH * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
                     outFps
                 ),
-                Triple(baseOutW, baseOutH, 60)
+                Triple(baseOutW, baseOutH, 60),
+                Triple(
+                    ((baseOutW * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((baseOutH * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    60
+                ),
+                Triple(
+                    ((baseOutW * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    ((baseOutH * 720f / max(baseOutW, baseOutH)).toInt().coerceAtLeast(240)) and 0xFFFFFFFE.toInt(),
+                    30
+                )
             ).distinct()
             var configuredEncoder: MediaCodec? = null
             var lastEncError: Throwable? = null
@@ -658,6 +687,11 @@ class ClipExporter(private val context: Context) {
                     setInteger(MediaFormat.KEY_BIT_RATE, candPreset.videoBitrate)
                     setInteger(MediaFormat.KEY_FRAME_RATE, candPreset.outputFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                if (!encoderSupportsFormat(encoderMime, fmt)) {
+                    lastEncError = IllegalStateException("Encoder lacks support for ${cw}x${ch}@${cfps}fps ($encoderMime)")
+                    Log.w(TAG, "Skipping unsupported encoder candidate ${cw}x${ch}@${cfps}fps ($encoderMime)")
+                    continue
                 }
                 val codec = runCatching { MediaCodec.createEncoderByType(encoderMime) }.getOrNull() ?: continue
                 try {
@@ -736,6 +770,7 @@ class ClipExporter(private val context: Context) {
                 readyLatch.countDown()
             }
             readyLatch.await()
+            Log.d(TAG, "Manifest export headless player prepared, waiting for decoded frames")
 
             muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outputTimes = ClipExportMath.frameSchedule(durationMs, request.sourceFps, configuredOutFps)
@@ -751,7 +786,12 @@ class ClipExporter(private val context: Context) {
                 }
                 val deadline = System.currentTimeMillis() + if (waitForEos) 3_000L else 0L
                 while (true) {
-                    val outIdx = enc.dequeueOutputBuffer(bufferInfo, if (waitForEos) 10_000L else 0L)
+                    val outIdx = runCatching {
+                        enc.dequeueOutputBuffer(bufferInfo, if (waitForEos) 10_000L else 0L)
+                    }.getOrElse { err ->
+                        Log.w(TAG, "Encoder dequeue failed (codec likely released after a fatal error): ${err.message}")
+                        return
+                    }
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!waitForEos || System.currentTimeMillis() >= deadline) return
@@ -804,10 +844,18 @@ class ClipExporter(private val context: Context) {
                 )
             }
 
-            val maxWaitMs = (durationMs * 4L).coerceIn(20_000L, 120_000L)
+            val maxWaitMs = (durationMs * 2L).coerceIn(15_000L, 60_000L)
+            // If the headless player stops delivering decoded frames (throttled/buffering
+            // second connection), do not poll forever: finish with the hold/duplicate path.
+            val stallGraceMs = 4_000L
+            var lastFrameAtMs = System.currentTimeMillis()
+            var loggedStall = false
             while (!playerEnded.get() && renderedFrames < totalFrames) {
                 coroutineContext.ensureActive()
-                if (System.currentTimeMillis() - exportStartWallMs > maxWaitMs) break
+                if (System.currentTimeMillis() - exportStartWallMs > maxWaitMs) {
+                    Log.w(TAG, "Manifest export watchdog fired after ${maxWaitMs}ms at $renderedFrames/$totalFrames frames")
+                    break
+                }
 
                 withContext(Dispatchers.Main) {
                     headlessPlayer?.currentPosition?.let { playerPosMs.set(it) }
@@ -816,6 +864,7 @@ class ClipExporter(private val context: Context) {
                 val nowCounter = frameCounter.get()
                 if (nowCounter != lastSeenCounter) {
                     lastSeenCounter = nowCounter
+                    lastFrameAtMs = System.currentTimeMillis()
                     detectedVideoSize.getAndSet(null)?.let { sz ->
                         surfaceTexture.setDefaultBufferSize(sz.width, sz.height)
                     }
@@ -825,6 +874,7 @@ class ClipExporter(private val context: Context) {
                         pipeline.uploadOesToFrame(1)
                         lastPtsUs = currPtsUs
                         hasFirst = true
+                        Log.d(TAG, "Manifest export first decoded frame at pts=${currPtsUs}us")
                     } else if (currPtsUs > lastPtsUs) {
                         pipeline.rotateFramePair()
                         pipeline.uploadOesToFrame(1)
@@ -843,6 +893,21 @@ class ClipExporter(private val context: Context) {
                     }
                 } else {
                     Thread.sleep(5)
+                    if (
+                        renderedFrames > 0 &&
+                        System.currentTimeMillis() - lastFrameAtMs > stallGraceMs &&
+                        !playerEnded.get()
+                    ) {
+                        if (!loggedStall) {
+                            loggedStall = true
+                            Log.w(
+                                TAG,
+                                "Manifest export stalled: no decoded frames for ${stallGraceMs}ms at " +
+                                    "$renderedFrames/$totalFrames; finishing with hold frames"
+                            )
+                        }
+                        break
+                    }
                 }
                 if (currPtsUs >= endUs + 250_000L) break
             }
@@ -853,6 +918,7 @@ class ClipExporter(private val context: Context) {
                 }
             }
             if (hasFirst) {
+                Log.d(TAG, "Manifest export hold/burst start: $renderedFrames/$totalFrames rendered")
                 while (renderedFrames < totalFrames) {
                     val tUs = startUs + (renderedFrames.toLong() * 1_000_000L / configuredOutFps)
                     val tsUs = outputTimes.getOrNull(renderedFrames)?.presentationTimeUs ?: tUs
@@ -863,6 +929,7 @@ class ClipExporter(private val context: Context) {
                 }
             }
             drainEncoder(true)
+            Log.d(TAG, "Manifest export encoded $renderedFrames/$totalFrames frames, muxerStarted=$muxerStarted")
             if (muxerStarted) {
                 runCatching { muxer?.stop() }
                 muxerStarted = false
@@ -994,6 +1061,24 @@ class ClipExporter(private val context: Context) {
                 runCatching { ex.release() }
             }
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * True when some installed encoder advertises support for [fmt]. Some chipsets (e.g. older
+     * Qualcomm venkman AVC encoders) accept configure() for 1080p120 but die at runtime with
+     * CodecReportedError -14, so candidates must be capability-filtered before use. Falls back
+     * to true (let configure() decide) when capability querying is unavailable.
+     */
+    private fun encoderSupportsFormat(mime: String, fmt: MediaFormat): Boolean {
+        return runCatching {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            val infos = list.codecInfos.filter { info ->
+                info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+            }
+            infos.any { info ->
+                runCatching { info.getCapabilitiesForType(mime).isFormatSupported(fmt) }.getOrDefault(false)
+            }
+        }.getOrDefault(true)
     }
 
     private fun resolveEncoderMime(preferred: String, width: Int, height: Int): String {

@@ -83,9 +83,11 @@ class TfliteSuperResolutionBackend private constructor(
         private const val TAG = "TfliteSuperResolution"
         const val SR_MODEL_ASSET = "models/sr_x2.tflite"
 
-        /** Null when the asset is absent or is not a 2x RGB->RGB model matching the contract. */
+        /** Null when no model is present or it is not a 2x RGB->RGB model matching the contract. */
         fun load(context: Context): TfliteSuperResolutionBackend? = runCatching {
-            val buffer = loadMappedAsset(context, SR_MODEL_ASSET) ?: return null
+            val buffer = loadMappedAsset(context, SR_MODEL_ASSET)
+                ?: NeuralModelStore.fileFor(context, NeuralModelStore.SR_MODEL_FILE)?.let { loadMappedFile(it) }
+                ?: return null
             var nnapi = false
             val options = Interpreter.Options()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

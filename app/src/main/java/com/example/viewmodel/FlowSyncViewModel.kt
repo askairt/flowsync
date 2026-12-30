@@ -30,6 +30,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
@@ -87,6 +89,7 @@ import com.example.engine.ClipExportProgress
 import com.example.engine.ClipExportRequest
 import com.example.engine.ClipExportResult
 import com.example.engine.ClipExporter
+import com.example.engine.ClipExportRangeMode
 import com.example.engine.FlowSyncBenchmark
 import com.example.engine.ThermalThrottleTier
 import com.example.service.FlowSyncPlaybackService
@@ -123,6 +126,8 @@ enum class AppTab { HOME, PLAYER, ENGINE }
 
 sealed interface ClipExportUiState {
     data object Idle : ClipExportUiState
+    /** Setup form: the user picks a range + cadence before the render starts. */
+    data object Setup : ClipExportUiState
     data class Running(
         val progress: ClipExportProgress,
         val outputFps: Int,
@@ -154,6 +159,12 @@ data class FlowSyncUiState(
     val videoWidth: Int = 1280,
     val videoHeight: Int = 720,
     val isVerticalVideo: Boolean = false,
+    /**
+     * True once the current media has shown at least one video frame. Stays false across
+     * re-prepares (e.g. a YouTube 403 mid-startup) so recovery policy can tell "never played"
+     * apart from "stalled mid-play" — the former must not re-arm the resolve budget.
+     */
+    val hasRenderedFirstFrame: Boolean = false,
     /** Nominal container/track frame rate; keeps the SVP source-FPS readout from wobbling. */
     val sourceFrameRate: Float = 0f,
     /** Device thermal pressure, mapped to the interpolation work the engine is allowed to do. */
@@ -287,8 +298,17 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var updateCheckStarted = false
     private val failedStreamUrls = mutableSetOf<String>()
+    /**
+     * "videoUrl|audioUrl" signatures that already failed inside the current playback. Cleared when a
+     * fresh media replaces the old one, but kept across automatic re-resolves so a resolver handing
+     * back the same stale URLs cannot loop (see YouTubeStreamRecovery.isFailedSignature).
+     */
+    private val failedStreamSignatures = mutableSetOf<String>()
     private var decoderRecoveryAttempts = 0
-    /** One automatic fresh-URL re-resolve per failed YouTube playback (see onPlayerError). */
+    /**
+     * Automatic fresh-URL re-resolves for the current playback. Reset only when a frame actually
+     * renders (or a fresh media is opened / the user refreshes), never on READY alone.
+     */
     private var youtubeReResolveAttempts = 0
     private var currentMediaHasExplicitTitle = false
     private var intentExternalSubtitles: List<ExternalSubtitleConfig> = emptyList()
@@ -601,6 +621,14 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             .setLoadControl(loadControl)
             .build()
 
+        // Sub-aggressive retry policy: transient network stalls recover in place instead of
+        // surfacing as a hard error (which used to land on a black player screen with no frame
+        // ever rendered). Wired via DefaultMediaSourceFactory\u2019s setLoadErrorHandlingPolicy in
+        // buildMediaSourceFactory() \u2014 ExoPlayer.Builder has no such setter in Media3 1.7.1.
+        // HTTP 404/410 are fatal (a dead resource must not be retried), everything else gets
+        // 3 quick tries; past that, exponential backoff keeps long streams alive, and once the
+        // budget is spent we escalate to a fresh resolve instead of spinning on dead URLs.
+
         player.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         player.repeatMode = repeatModeFor(_uiState.value.loopMode)
         player.addListener(object : Player.Listener {
@@ -639,6 +667,17 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                         syncPlaybackBridge(startServiceIfNeeded = false)
                     }
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (!_uiState.value.hasRenderedFirstFrame) {
+                    _uiState.update { it.copy(hasRenderedFirstFrame = true) }
+                    Log.d(TAG, "first video frame rendered")
+                }
+                // Only a rendered frame proves the stream is alive; a READY state alone can precede
+                // a 403 storm. Re-arming the YouTube re-resolve budget only here keeps a dead stream
+                // from looping through fresh resolves forever.
+                youtubeReResolveAttempts = 0
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -721,14 +760,25 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
 
                 // Every quality from the current resolution is gone. googlevideo URLs are short-lived
                 // and can start returning 403 after a while (or the first byte probe passed while the
-                // real stream was already throttled), so re-resolve once for fresh URLs and resume
-                // where the viewer was instead of making them tap Verify / refresh by hand.
+                // real stream was already throttled), so re-resolve for fresh URLs and resume where
+                // the viewer was instead of making them tap Verify / refresh by hand. Guarded by
+                // the signature set so a resolver handing back the same stale URLs cannot spin;
+                // the budget re-arms only after a frame actually renders.
+                val currentSignature = current?.let {
+                    YouTubeStreamRecovery.signatureOf(it.videoUrl, it.audioUrl)
+                }
+                val currentAlreadyFailed = current != null && YouTubeStreamRecovery.isFailedSignature(
+                    url = current.videoUrl,
+                    audioUrl = current.audioUrl,
+                    alreadyFailedSignatures = failedStreamSignatures
+                )
+                if (currentSignature != null) failedStreamSignatures.add(currentSignature)
                 val isYtExpiredStream = current != null && YouTubeStreamRecovery.shouldReResolve(
                     sourceType = current.sourceType,
                     isHttpStatusError = isHttpStatusError,
                     isIoUnspecifiedError = error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                     attemptsSoFar = youtubeReResolveAttempts
-                )
+                ) && !currentAlreadyFailed
                 if (isYtExpiredStream) {
                     youtubeReResolveAttempts++
                     val resumePos = _uiState.value.positionMs.coerceAtLeast(0L)
@@ -819,8 +869,8 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 eventTime: AnalyticsListener.EventTime,
                 state: Int
             ) {
-                // A successful READY re-arms the one-shot YouTube refresh for any later stall.
-                if (state == Player.STATE_READY) youtubeReResolveAttempts = 0
+                // Budget re-arm lives in Player.Listener.onRenderedFirstFrame: READY can precede
+                // a 403 storm (or sit at 0 frames presented), so it must never reset attempts.
                 val label = when (state) {
                     Player.STATE_IDLE -> "IDLE"
                     Player.STATE_BUFFERING -> "BUFFERING"
@@ -838,9 +888,11 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 error: java.io.IOException,
                 wasCanceled: Boolean
             ) {
+                val codeDetail =
+                    (error as? HttpDataSource.InvalidResponseCodeException)?.let { "HTTP ${it.responseCode}" }
                 Log.w(
                     TAG,
-                    "load error (${error.javaClass.simpleName}): ${error.message} cancelled=$wasCanceled"
+                    "load error (${error.javaClass.simpleName}): ${codeDetail ?: error.message} cancelled=$wasCanceled"
                 )
             }
         })
@@ -1338,6 +1390,8 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     fun playCapturedYouTubeMedia(media: ResolvedMedia) {
         persistCurrentProgressSnapshot()
         failedStreamUrls.clear()
+        failedStreamSignatures.clear()
+        youtubeReResolveAttempts = 0
         currentMediaHasExplicitTitle = true
         intentExternalSubtitles = emptyList()
         val savedResume = resolveSavedResumePosition(media.originalUrl, 0L)
@@ -1346,6 +1400,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                 activeTab = AppTab.PLAYER,
                 showYouTubeVerifyDialog = false,
                 currentMedia = media,
+                hasRenderedFirstFrame = false,
                 isResolving = false,
                 resolvingMessage = "",
                 errorMessage = null,
@@ -1399,6 +1454,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             ?: return
         val resumePos = if (current != null) state.positionMs.coerceAtLeast(0L) else 0L
         failedStreamUrls.clear()
+        failedStreamSignatures.clear()
         youtubeReResolveAttempts = 0
         Log.d(TAG, "Refreshing stream (${current?.sourceType ?: StreamSourceType.YOUTUBE}) at $resumePos ms")
         openStreamUrl(
@@ -1453,7 +1509,26 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     val media = result.media
                     failedStreamUrls.clear()
                     decoderRecoveryAttempts = 0
-                    youtubeReResolveAttempts = 0
+                    // The failed-signature set survives automatic re-resolves so stale URLs cannot loop.
+                    val incomingSignature = YouTubeStreamRecovery.signatureOf(media.videoUrl, media.audioUrl)
+                    if (YouTubeStreamRecovery.isFailedSignature(
+                            url = media.videoUrl,
+                            audioUrl = media.audioUrl,
+                            alreadyFailedSignatures = failedStreamSignatures
+                        )
+                    ) {
+                        Log.d(TAG, "resolver returned already-failed signature; keeping failed-set guard")
+                    } else {
+                        val previousMedia = _uiState.value.currentMedia
+                        if (previousMedia == null ||
+                            YouTubeStreamRecovery.signatureOf(previousMedia.videoUrl, previousMedia.audioUrl) != incomingSignature
+                        ) {
+                            failedStreamSignatures.clear()
+                            if (previousMedia == null || previousMedia.originalUrl != media.originalUrl) {
+                                youtubeReResolveAttempts = 0
+                            }
+                        }
+                    }
                     currentMediaHasExplicitTitle = hasExplicitTitle || media.sourceType == StreamSourceType.YOUTUBE
                     intentExternalSubtitles = initialSubtitles
                     val primarySub = initialSubtitles.firstOrNull()
@@ -1468,6 +1543,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     _uiState.update {
                         it.copy(
                             currentMedia = media,
+                            hasRenderedFirstFrame = false,
                             isResolving = false,
                             resolvingMessage = "",
                             errorMessage = null,
@@ -1555,6 +1631,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 activeTab = AppTab.PLAYER,
                 currentMedia = media,
+                hasRenderedFirstFrame = false,
                 isResolving = false,
                 errorMessage = null,
                 isVerticalVideo = false,
@@ -1611,6 +1688,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         _uiState.update {
             it.copy(
                 currentMedia = updated,
+                hasRenderedFirstFrame = false,
                 audioTracks = buildExternalAudioTrackOptions(updated).ifEmpty { it.audioTracks },
                 streamResetToken = it.streamResetToken + 1,
                 errorMessage = null
@@ -1629,6 +1707,26 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
             }
         }
         return DefaultMediaSourceFactory(DefaultDataSource.Factory(appContext, httpFactory))
+            .setLoadErrorHandlingPolicy(object : LoadErrorHandlingPolicy by DefaultLoadErrorHandlingPolicy() {
+                override fun getRetryDelayMsFor(errorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val cause = errorInfo.exception
+                    if (cause is HttpDataSource.InvalidResponseCodeException &&
+                        (cause.responseCode == 404 || cause.responseCode == 410)
+                    ) {
+                        return C.LENGTH_UNSET.toLong()
+                    }
+                    return if (errorInfo.errorCount < 3) {
+                        1000L
+                    } else if (errorInfo.errorCount < 6) {
+                        // Media3 defaults back off at 5000/10000ms: stalling a black screen on
+                        // that is what we saw live. Cap retries 3-5 at 1000ms so a 403 storm
+                        // burns through to a fresh resolve fast; keep 10s for 6th+.
+                        1000L
+                    } else {
+                        10000L
+                    }
+                }
+            })
     }
 
     private fun startExoPlayerWithMedia(
@@ -1710,6 +1808,10 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
                     player.setMediaSource(singleSource, startPositionMs)
                 }
 
+                // Restarting the same media (decode recovery, quality fallback) reuses this path;
+                // clear the frame flag so a stale `true` from the previous attempt cannot re-arm
+                // the re-resolve budget before any frame is actually rendered.
+                _uiState.update { it.copy(hasRenderedFirstFrame = false) }
                 activeDecoderSurface?.let { player.setVideoSurface(it) }
                 player.playbackParameters = PlaybackParameters(_uiState.value.playbackSpeed)
                 player.prepare()
@@ -2565,19 +2667,33 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- A–B Loop Clip Exporter ---
+    // --- Clip Exporter (dedicated Export button sheet) ---
 
-    fun exportAbLoopClip(outputFps: Int) {
+    /** Opens the export setup form; the dedicated player Export button calls this. */
+    fun openExportSheet() {
+        _uiState.update { it.copy(exportState = ClipExportUiState.Setup) }
+    }
+
+    /**
+     * Starts an export from the range + cadence picked in the export sheet.
+     * A–B uses the stored loop points, Whole video is 0..duration, and Custom
+     * uses the typed start/duration — all resolved and capped by
+     * [ClipExportMath.resolveRange] (30 s max).
+     */
+    fun exportClip(mode: ClipExportRangeMode, outputFps: Int, customStartMs: Long = 0L, customDurationMs: Long = 0L) {
         val st = _uiState.value
         val media = st.currentMedia
         if (media == null) {
             _uiState.update { it.copy(exportState = ClipExportUiState.Error("No active video to export.")) }
             return
         }
-        val validation = ClipExportMath.validateRange(
-            startMs = st.abLoopStartMs ?: -1L,
-            endMs = st.abLoopEndMs ?: -1L,
-            durationMs = st.durationMs
+        val validation = ClipExportMath.resolveRange(
+            mode = mode,
+            durationMs = st.durationMs,
+            abStartMs = st.abLoopStartMs,
+            abEndMs = st.abLoopEndMs,
+            customStartMs = customStartMs,
+            customDurationMs = customDurationMs
         )
         if (!validation.valid) {
             _uiState.update { it.copy(exportState = ClipExportUiState.Error(validation.message)) }

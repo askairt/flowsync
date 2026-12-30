@@ -82,6 +82,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.example.R
 import com.example.data.AppThemeMode
+import com.example.engine.ClipExportRangeMode
 import com.example.data.AudioEnhancementConfig
 import com.example.data.DiscoveryCategory
 import com.example.data.LocalMediaFile
@@ -209,7 +210,8 @@ fun FlowSyncApp(
     onSkipFallbackIntro: () -> Unit = {},
     onMinimizeToMiniPlayer: () -> Unit = {},
     onExpandMiniPlayer: () -> Unit = {},
-    onExportAbClip: (Int) -> Unit = {},
+    onOpenClipExport: () -> Unit = {},
+    onExportClip: (ClipExportRangeMode, Int, Long, Long) -> Unit = { _, _, _, _ -> },
     onCancelClipExport: () -> Unit = {},
     onDismissExportState: () -> Unit = {},
     onDismissUpNext: () -> Unit = {}
@@ -412,7 +414,8 @@ fun FlowSyncApp(
                             onSkipFallbackIntro = onSkipFallbackIntro,
                             onMinimizeToMiniPlayer = onMinimizeToMiniPlayer,
                             onExpandMiniPlayer = onExpandMiniPlayer,
-                            onExportAbClip = onExportAbClip,
+                            onOpenClipExport = onOpenClipExport,
+                            onExportClip = onExportClip,
                             onCancelClipExport = onCancelClipExport,
                             onDismissExportState = onDismissExportState,
                             onDismissUpNext = onDismissUpNext
@@ -516,7 +519,8 @@ private fun ActiveTabContent(
     onSkipFallbackIntro: () -> Unit = {},
     onMinimizeToMiniPlayer: () -> Unit = {},
     onExpandMiniPlayer: () -> Unit = {},
-    onExportAbClip: (Int) -> Unit = {},
+    onOpenClipExport: () -> Unit = {},
+    onExportClip: (ClipExportRangeMode, Int, Long, Long) -> Unit = { _, _, _, _ -> },
     onCancelClipExport: () -> Unit = {},
     onDismissExportState: () -> Unit = {},
     onDismissUpNext: () -> Unit = {}
@@ -671,7 +675,8 @@ private fun ActiveTabContent(
             onSkipFallbackIntro = onSkipFallbackIntro,
             onMinimizeToMiniPlayer = onMinimizeToMiniPlayer,
             onExpandMiniPlayer = onExpandMiniPlayer,
-            onExportAbClip = onExportAbClip,
+            onOpenClipExport = onOpenClipExport,
+            onExportClip = onExportClip,
             onCancelClipExport = onCancelClipExport,
             onDismissExportState = onDismissExportState,
             onDismissUpNext = onDismissUpNext,

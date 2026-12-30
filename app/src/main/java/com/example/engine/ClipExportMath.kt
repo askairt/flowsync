@@ -31,6 +31,8 @@ data class ClipExportPreset(
     val mimeType: String
 )
 
+enum class ClipExportRangeMode { A_B, WHOLE_VIDEO, CUSTOM }
+
 /**
  * Pure frame-schedule / cap / bitrate math for [ClipExporter]. Kept free of Android classes so the
  * 30 s cap, 60/120 FPS schedule and encoder settings are covered by fast JVM unit tests.
@@ -41,16 +43,39 @@ object ClipExportMath {
     const val OUTPUT_FPS_60 = 60
     const val OUTPUT_FPS_120 = 120
 
-    /** Validates and clamps an A–B range to the 30 s export cap. */
+    /**
+     * Resolves the range a user picked in the dedicated Export sheet into a validated span.
+     *
+     * - [ClipExportRangeMode.A_B]: the stored A–B loop points.
+     * - [ClipExportRangeMode.WHOLE_VIDEO]: `0..duration`; still subject to [MAX_DURATION_MS],
+     *   so a long video exports its first 30 s and reports `capped = true`.
+     * - [ClipExportRangeMode.CUSTOM]: the typed start/duration inputs.
+     *
+     * Every mode runs through [validateRange], so the 0.5 s minimum and the 30 s cap always hold.
+     */
+    fun resolveRange(
+        mode: ClipExportRangeMode,
+        durationMs: Long,
+        abStartMs: Long?,
+        abEndMs: Long?,
+        customStartMs: Long = 0L,
+        customDurationMs: Long = 0L
+    ): ClipExportValidation = when (mode) {
+        ClipExportRangeMode.A_B -> validateRange(abStartMs ?: -1L, abEndMs ?: -1L, durationMs)
+        ClipExportRangeMode.WHOLE_VIDEO -> validateRange(0L, durationMs, durationMs)
+        ClipExportRangeMode.CUSTOM -> validateRange(customStartMs, customStartMs + customDurationMs, durationMs)
+    }
+
+    /** Validates and clamps any export range to the 30 s export cap. */
     fun validateRange(startMs: Long, endMs: Long, durationMs: Long = 0L): ClipExportValidation {
         val safeStart = startMs.coerceAtLeast(0L)
         val rawEnd = if (durationMs > 0L) endMs.coerceAtMost(durationMs) else endMs
         if (rawEnd <= safeStart) {
-            return ClipExportValidation(false, "Set both A and B points with B after A.")
+            return ClipExportValidation(false, "Choose a start before the end (the range must be at least 0.5 s).")
         }
         val span = rawEnd - safeStart
         if (span < MIN_DURATION_MS) {
-            return ClipExportValidation(false, "A–B clip is too short (minimum 0.5 s).")
+            return ClipExportValidation(false, "Clip is too short (minimum 0.5 s).")
         }
         val cappedEnd = safeStart + span.coerceAtMost(MAX_DURATION_MS)
         val duration = cappedEnd - safeStart

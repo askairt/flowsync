@@ -401,7 +401,8 @@ class MainActivity : ComponentActivity() {
                     onSkipFallbackIntro = viewModel::skipFallbackIntro,
                     onMinimizeToMiniPlayer = viewModel::minimizeToMiniPlayer,
                     onExpandMiniPlayer = viewModel::expandMiniPlayer,
-                    onExportAbClip = viewModel::exportAbLoopClip,
+                    onOpenClipExport = viewModel::openExportSheet,
+                    onExportClip = viewModel::exportClip,
                     onCancelClipExport = viewModel::cancelClipExport,
                     onDismissExportState = viewModel::dismissExportState,
                     onDismissUpNext = viewModel::dismissUpNextCountdown

@@ -406,6 +406,7 @@ class YouTubeStreamResolver(
                     }
 
                     val candidate = parseInnerTubePlayerResponse(json, videoId, originalUrl, client)
+                    Log.d(TAG, "${client.clientName}: status=OK candidate=${candidate != null} qualities=${candidate?.availableQualities?.size ?: 0}")
                     if (candidate != null) {
                         val verified = verifyPlayableMedia(candidate)
                         if (verified != null) {
@@ -416,6 +417,7 @@ class YouTubeStreamResolver(
                     }
                 }
             } catch (e: Exception) {
+                Log.d(TAG, "${client.clientName} failed: ${e.javaClass.simpleName}: ${e.message}")
                 lastError = e.localizedMessage ?: "Network error while contacting YouTube."
             }
         }
@@ -647,7 +649,10 @@ class YouTubeStreamResolver(
                 val height = fmt.optInt("height", 0)
                 val width = fmt.optInt("width", 0)
                 val fps = fmt.optInt("fps", 30)
-                if (height in 360..1440) {
+                // Floor at 144p (not 360p): on bot-checked IPs YouTube 403s every higher
+                // rendition but still serves the low adaptive ones (avc1 240p verified live),
+                // so excluding them here made playback impossible instead of just low-res.
+                if (height in 144..1440) {
                     val label = fmt.optString("qualityLabel").takeIf { it.isNotBlank() } ?: "${height}p"
                     val key = "${height}_${fps}"
                     if (seenHeights.add(key)) {
@@ -752,21 +757,42 @@ class YouTubeStreamResolver(
      * Filters `availableQualities` down to ONLY streams verified playable so fallbacks never hit 403.
      */
     private fun verifyPlayableMedia(media: ResolvedMedia): ResolvedMedia? {
+        // Probe order matters on bot-checked IPs: YouTube may 403 every rendition except the
+        // lowest adaptive one (e.g. avc1 240p), while muxed itag18 403s. Probe the chosen
+        // stream first, then all adaptive (video+audio) options, then HLS, then the rest
+        // (muxed/DASH last), and look deeper than before so a late low-bitrate fallback is
+        // actually reached instead of the probe budget expiring on dead high renditions.
+        fun isHlsOption(opt: QualityOption): Boolean =
+            opt.mimeType == MimeTypes.APPLICATION_M3U8 ||
+                opt.videoUrl.contains(".m3u8", ignoreCase = true) ||
+                opt.videoUrl.contains("hls_variant", ignoreCase = true)
+
+        val chosenOption = media.availableQualities.firstOrNull { it.videoUrl == media.videoUrl }
+        val adaptiveOptions = media.availableQualities.filter {
+            !it.audioUrl.isNullOrBlank() && !isHlsOption(it) && it.mimeType != MimeTypes.APPLICATION_MPD
+        }
+        val hlsOptions = media.availableQualities.filter { isHlsOption(it) }
+        val restOptions = media.availableQualities.filter {
+            it !== chosenOption && it !in adaptiveOptions && it !in hlsOptions
+        }
         val candidatesToCheck = buildList {
-            media.availableQualities.firstOrNull { it.videoUrl == media.videoUrl }?.let { add(it) }
-            media.availableQualities.filter { it.audioUrl == null && it.mimeType == null }.forEach { add(it) }
-            media.availableQualities.filter { it.mimeType == MimeTypes.APPLICATION_M3U8 }.forEach { add(it) }
-            media.availableQualities.forEach { add(it) }
+            chosenOption?.let { add(it) }
+            addAll(adaptiveOptions)
+            addAll(hlsOptions)
+            addAll(restOptions)
         }.distinctBy { it.videoUrl }
 
         val verifiedQualities = mutableListOf<QualityOption>()
-        for (opt in candidatesToCheck.take(6)) {
+        for (opt in candidatesToCheck.take(8)) {
             val isHls = opt.mimeType == MimeTypes.APPLICATION_M3U8 ||
                 opt.videoUrl.contains(".m3u8", ignoreCase = true) ||
                 opt.videoUrl.contains("hls_variant", ignoreCase = true)
 
             val workingVideoHeaders = findWorkingHeaders(opt.videoUrl, opt.headers, isManifest = isHls)
-                ?: continue
+            if (workingVideoHeaders == null) {
+                Log.d(TAG, "probe rejected ${opt.label} h=${opt.height} url=${opt.videoUrl.take(64)}")
+                continue
+            }
 
             var workingAudioHeaders: Map<String, String> = emptyMap()
             if (!opt.audioUrl.isNullOrBlank()) {
@@ -776,6 +802,7 @@ class YouTubeStreamResolver(
                     ?: continue
             }
 
+            Log.d(TAG, "probe ok ${opt.label} h=${opt.height}")
             verifiedQualities.add(
                 opt.copy(
                     headers = workingVideoHeaders,
@@ -857,7 +884,10 @@ class YouTubeStreamResolver(
                 .readTimeout(6, TimeUnit.SECONDS)
                 .build()
             probeClient.newCall(builder.build()).execute().use { resp ->
-                if (resp.code != 200 && resp.code != 206) return@use false
+                if (resp.code != 200 && resp.code != 206) {
+                    Log.d(TAG, "probe HTTP ${resp.code} url=${url.take(64)}")
+                    return@use false
+                }
                 if (!isManifest) {
                     return@use true
                 }

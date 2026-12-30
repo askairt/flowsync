@@ -134,9 +134,11 @@ class TfliteFlowBackend private constructor(
         private const val TAG = "TfliteFlowBackend"
         const val FLOW_MODEL_ASSET = "models/flow_net.tflite"
 
-        /** Null when the asset is absent or does not match the [1, H, W, 2] -> [1, gh, gw, 2] contract. */
+        /** Null when no model is present or it does not match the [1, H, W, 2] -> [1, gh, gw, 2] contract. */
         fun load(context: Context): TfliteFlowBackend? = runCatching {
-            val buffer = loadMappedAsset(context, FLOW_MODEL_ASSET) ?: return null
+            val buffer = loadMappedAsset(context, FLOW_MODEL_ASSET)
+                ?: NeuralModelStore.fileFor(context, NeuralModelStore.FLOW_MODEL_FILE)?.let { loadMappedFile(it) }
+                ?: return null
             var nnapi = false
             val options = Interpreter.Options()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -178,4 +180,9 @@ internal fun loadMappedAsset(context: Context, assetPath: String): MappedByteBuf
         file.outputStream().use { output -> input.copyTo(output) }
         file.inputStream().channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
     }
+}.getOrNull()
+
+/** Maps a user-installed model file from filesDir for the neural backends. */
+internal fun loadMappedFile(file: File): MappedByteBuffer? = runCatching {
+    file.inputStream().channel.map(FileChannel.MapMode.READ_ONLY, 0, file.length())
 }.getOrNull()
