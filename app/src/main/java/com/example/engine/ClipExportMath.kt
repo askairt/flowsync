@@ -34,11 +34,10 @@ data class ClipExportPreset(
 enum class ClipExportRangeMode { A_B, WHOLE_VIDEO, CUSTOM }
 
 /**
- * Pure frame-schedule / cap / bitrate math for [ClipExporter]. Kept free of Android classes so the
- * 30 s cap, 60/120 FPS schedule and encoder settings are covered by fast JVM unit tests.
+ * Pure frame-schedule / bitrate math for [ClipExporter]. Kept free of Android classes so the
+ * 60/120 FPS schedule and encoder settings are covered by fast JVM unit tests.
  */
 object ClipExportMath {
-    const val MAX_DURATION_MS = 30_000L
     const val MIN_DURATION_MS = 500L
     const val OUTPUT_FPS_60 = 60
     const val OUTPUT_FPS_120 = 120
@@ -47,11 +46,10 @@ object ClipExportMath {
      * Resolves the range a user picked in the dedicated Export sheet into a validated span.
      *
      * - [ClipExportRangeMode.A_B]: the stored A–B loop points.
-     * - [ClipExportRangeMode.WHOLE_VIDEO]: `0..duration`; still subject to [MAX_DURATION_MS],
-     *   so a long video exports its first 30 s and reports `capped = true`.
+     * - [ClipExportRangeMode.WHOLE_VIDEO]: `0..duration`.
      * - [ClipExportRangeMode.CUSTOM]: the typed start/duration inputs.
      *
-     * Every mode runs through [validateRange], so the 0.5 s minimum and the 30 s cap always hold.
+     * Every mode runs through [validateRange], so the 0.5 s minimum always holds.
      */
     fun resolveRange(
         mode: ClipExportRangeMode,
@@ -66,7 +64,7 @@ object ClipExportMath {
         ClipExportRangeMode.CUSTOM -> validateRange(customStartMs, customStartMs + customDurationMs, durationMs)
     }
 
-    /** Validates and clamps any export range to the 30 s export cap. */
+    /** Validates an export range (no duration cap). */
     fun validateRange(startMs: Long, endMs: Long, durationMs: Long = 0L): ClipExportValidation {
         val safeStart = startMs.coerceAtLeast(0L)
         val rawEnd = if (durationMs > 0L) endMs.coerceAtMost(durationMs) else endMs
@@ -77,19 +75,13 @@ object ClipExportMath {
         if (span < MIN_DURATION_MS) {
             return ClipExportValidation(false, "Clip is too short (minimum 0.5 s).")
         }
-        val cappedEnd = safeStart + span.coerceAtMost(MAX_DURATION_MS)
-        val duration = cappedEnd - safeStart
+        val duration = rawEnd - safeStart
         return ClipExportValidation(
             valid = true,
-            message = if (cappedEnd < rawEnd) {
-                "Clip capped at 30 s (${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s)"
-            } else {
-                "Exporting ${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s"
-            },
+            message = "Exporting ${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s",
             startMs = safeStart,
-            endMs = cappedEnd,
-            durationMs = duration,
-            capped = cappedEnd < rawEnd
+            endMs = rawEnd,
+            durationMs = duration
         )
     }
 
@@ -97,9 +89,8 @@ object ClipExportMath {
 
     /** Total output frames for [durationMs] at [outputFps] (at least one frame). */
     fun outputFrameCount(durationMs: Long, outputFps: Int): Int {
-        val safeDuration = durationMs.coerceIn(0L, MAX_DURATION_MS)
         val fps = clampOutputFps(outputFps)
-        return ceil(safeDuration * fps / 1_000.0).toInt().coerceAtLeast(1)
+        return ceil(durationMs * fps / 1_000.0).toInt().coerceAtLeast(1)
     }
 
     fun sourceFpsOrDefault(reportedFps: Float): Float {
@@ -116,10 +107,9 @@ object ClipExportMath {
         sourceFps: Float,
         outputFps: Int
     ): List<ClipExportFrame> {
-        val safeDuration = durationMs.coerceIn(0L, MAX_DURATION_MS)
         val srcFps = sourceFpsOrDefault(sourceFps)
         val outFps = clampOutputFps(outputFps)
-        val count = outputFrameCount(safeDuration, outFps)
+        val count = outputFrameCount(durationMs, outFps)
         val sourceIntervalUs = 1_000_000.0 / srcFps
         val outputIntervalUs = 1_000_000.0 / outFps
         return buildList(count) {

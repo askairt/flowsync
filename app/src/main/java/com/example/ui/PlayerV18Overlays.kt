@@ -385,7 +385,7 @@ data class ClipExportChoice(
 /**
  * Setup form shown before an export starts: pick a range (A–B, whole video,
  * or a typed custom start + duration), pick 60/120 FPS, and confirm. The sheet
- * previews the resolved span through [ClipExportMath] so the 30 s cap is
+ * previews the resolved span through [ClipExportMath] so the duration is
  * visible before the render starts. A–B defaults to checked when both points
  * are set; otherwise the sheet opens on Whole video.
  */

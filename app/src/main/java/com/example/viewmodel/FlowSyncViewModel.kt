@@ -2677,8 +2677,7 @@ class FlowSyncViewModel(application: Application) : AndroidViewModel(application
     /**
      * Starts an export from the range + cadence picked in the export sheet.
      * A–B uses the stored loop points, Whole video is 0..duration, and Custom
-     * uses the typed start/duration — all resolved and capped by
-     * [ClipExportMath.resolveRange] (30 s max).
+     * uses the typed start/duration — all resolved by [ClipExportMath.resolveRange].
      */
     fun exportClip(mode: ClipExportRangeMode, outputFps: Int, customStartMs: Long = 0L, customDurationMs: Long = 0L) {
         val st = _uiState.value
