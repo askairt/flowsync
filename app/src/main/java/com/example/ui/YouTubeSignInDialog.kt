@@ -635,7 +635,7 @@ private fun parsePlayerResponseJsResult(
                     val h = obj.optInt("h", 0)
                     val w = obj.optInt("w", 0)
                     val fps = obj.optInt("fps", 30)
-                    if (h in 360..1440) {
+                    if (h in 144..1440) {
                         val label = obj.optString("label").takeIf { it.isNotBlank() } ?: "${h}p"
                         qualities.add(
                             QualityOption(

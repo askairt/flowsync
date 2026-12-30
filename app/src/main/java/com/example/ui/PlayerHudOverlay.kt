@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.BrightnessHigh
 import androidx.compose.material.icons.filled.BrightnessLow
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FolderOpen
@@ -208,7 +209,7 @@ internal fun PlayerControlsOverlay(
     onMarkAbLoopStart: () -> Unit,
     onMarkAbLoopEnd: () -> Unit,
     onClearAbLoop: () -> Unit,
-    onExportAbClip: (Int) -> Unit = {}
+    onOpenClipExport: () -> Unit = {}
 ) {
     val media = uiState.currentMedia ?: return
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -656,6 +657,22 @@ internal fun PlayerControlsOverlay(
                         }
                     }
 
+                    // Dedicated Export button: opens the range + cadence picker.
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenClipExport()
+                        },
+                        modifier = Modifier.size(36.dp).testTag("export_clip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FileDownload,
+                            contentDescription = stringResource(R.string.cd_export_clip),
+                            tint = CinemaOverlayInk,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
                     // Direct Audio Track button
                     Box {
                         val hasMultiAudio = uiState.audioTracks.size > 1
@@ -889,38 +906,22 @@ internal fun PlayerControlsOverlay(
                                 },
                                 modifier = Modifier.testTag("loop_set_b_button")
                             )
-                            if (uiState.abLoopStartMs != null && uiState.abLoopEndMs != null &&
-                                uiState.abLoopEndMs > uiState.abLoopStartMs
-                            ) {
-                                val spanMs = (uiState.abLoopEndMs - uiState.abLoopStartMs).coerceAtLeast(0L)
-                                val cappedMs = spanMs.coerceAtMost(30_000L)
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(stringResource(R.string.menu_loop_export_clip_60))
-                                            Text(
-                                                text = "${cappedMs / 1000f}s${if (spanMs > 30_000L) " · capped at 30s" else ""}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    },
-                                    onClick = {
-                                        showLoopMenu = false
-                                        onExportAbClip(60)
-                                    },
-                                    modifier = Modifier.testTag("loop_export_clip_60")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.menu_loop_export_clip_120)) },
-                                    onClick = {
-                                        showLoopMenu = false
-                                        onExportAbClip(120)
-                                    },
-                                    modifier = Modifier.testTag("loop_export_clip_120")
-                                )
-                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.menu_loop_export_clip)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.FileDownload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    showLoopMenu = false
+                                    onOpenClipExport()
+                                },
+                                modifier = Modifier.testTag("loop_menu_export_clip")
+                            )
                             if (uiState.abLoopStartMs != null || uiState.abLoopEndMs != null) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.menu_loop_clear_ab)) },

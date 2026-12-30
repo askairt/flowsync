@@ -502,7 +502,7 @@ class NewPipeYouTubeExtractor(private val httpClient: OkHttpClient) {
                     .filter {
                         it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
                             it.content.startsWith("http") &&
-                            it.height in 360..1440
+                            it.height in 144..1440
                     }
                     .sortedWith(
                         compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> { it.height }

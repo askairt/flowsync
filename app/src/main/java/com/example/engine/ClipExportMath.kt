@@ -31,40 +31,57 @@ data class ClipExportPreset(
     val mimeType: String
 )
 
+enum class ClipExportRangeMode { A_B, WHOLE_VIDEO, CUSTOM }
+
 /**
- * Pure frame-schedule / cap / bitrate math for [ClipExporter]. Kept free of Android classes so the
- * 30 s cap, 60/120 FPS schedule and encoder settings are covered by fast JVM unit tests.
+ * Pure frame-schedule / bitrate math for [ClipExporter]. Kept free of Android classes so the
+ * 60/120 FPS schedule and encoder settings are covered by fast JVM unit tests.
  */
 object ClipExportMath {
-    const val MAX_DURATION_MS = 30_000L
     const val MIN_DURATION_MS = 500L
     const val OUTPUT_FPS_60 = 60
     const val OUTPUT_FPS_120 = 120
 
-    /** Validates and clamps an A–B range to the 30 s export cap. */
+    /**
+     * Resolves the range a user picked in the dedicated Export sheet into a validated span.
+     *
+     * - [ClipExportRangeMode.A_B]: the stored A–B loop points.
+     * - [ClipExportRangeMode.WHOLE_VIDEO]: `0..duration`.
+     * - [ClipExportRangeMode.CUSTOM]: the typed start/duration inputs.
+     *
+     * Every mode runs through [validateRange], so the 0.5 s minimum always holds.
+     */
+    fun resolveRange(
+        mode: ClipExportRangeMode,
+        durationMs: Long,
+        abStartMs: Long?,
+        abEndMs: Long?,
+        customStartMs: Long = 0L,
+        customDurationMs: Long = 0L
+    ): ClipExportValidation = when (mode) {
+        ClipExportRangeMode.A_B -> validateRange(abStartMs ?: -1L, abEndMs ?: -1L, durationMs)
+        ClipExportRangeMode.WHOLE_VIDEO -> validateRange(0L, durationMs, durationMs)
+        ClipExportRangeMode.CUSTOM -> validateRange(customStartMs, customStartMs + customDurationMs, durationMs)
+    }
+
+    /** Validates an export range (no duration cap). */
     fun validateRange(startMs: Long, endMs: Long, durationMs: Long = 0L): ClipExportValidation {
         val safeStart = startMs.coerceAtLeast(0L)
         val rawEnd = if (durationMs > 0L) endMs.coerceAtMost(durationMs) else endMs
         if (rawEnd <= safeStart) {
-            return ClipExportValidation(false, "Set both A and B points with B after A.")
+            return ClipExportValidation(false, "Choose a start before the end (the range must be at least 0.5 s).")
         }
         val span = rawEnd - safeStart
         if (span < MIN_DURATION_MS) {
-            return ClipExportValidation(false, "A–B clip is too short (minimum 0.5 s).")
+            return ClipExportValidation(false, "Clip is too short (minimum 0.5 s).")
         }
-        val cappedEnd = safeStart + span.coerceAtMost(MAX_DURATION_MS)
-        val duration = cappedEnd - safeStart
+        val duration = rawEnd - safeStart
         return ClipExportValidation(
             valid = true,
-            message = if (cappedEnd < rawEnd) {
-                "Clip capped at 30 s (${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s)"
-            } else {
-                "Exporting ${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s"
-            },
+            message = "Exporting ${(duration / 1000.0).let { "%.1f".format(java.util.Locale.US, it) }} s",
             startMs = safeStart,
-            endMs = cappedEnd,
-            durationMs = duration,
-            capped = cappedEnd < rawEnd
+            endMs = rawEnd,
+            durationMs = duration
         )
     }
 
@@ -72,9 +89,8 @@ object ClipExportMath {
 
     /** Total output frames for [durationMs] at [outputFps] (at least one frame). */
     fun outputFrameCount(durationMs: Long, outputFps: Int): Int {
-        val safeDuration = durationMs.coerceIn(0L, MAX_DURATION_MS)
         val fps = clampOutputFps(outputFps)
-        return ceil(safeDuration * fps / 1_000.0).toInt().coerceAtLeast(1)
+        return ceil(durationMs * fps / 1_000.0).toInt().coerceAtLeast(1)
     }
 
     fun sourceFpsOrDefault(reportedFps: Float): Float {
@@ -91,10 +107,9 @@ object ClipExportMath {
         sourceFps: Float,
         outputFps: Int
     ): List<ClipExportFrame> {
-        val safeDuration = durationMs.coerceIn(0L, MAX_DURATION_MS)
         val srcFps = sourceFpsOrDefault(sourceFps)
         val outFps = clampOutputFps(outputFps)
-        val count = outputFrameCount(safeDuration, outFps)
+        val count = outputFrameCount(durationMs, outFps)
         val sourceIntervalUs = 1_000_000.0 / srcFps
         val outputIntervalUs = 1_000_000.0 / outFps
         return buildList(count) {

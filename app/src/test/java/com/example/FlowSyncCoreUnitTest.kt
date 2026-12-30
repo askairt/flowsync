@@ -1651,13 +1651,13 @@ class FlowSyncCoreUnitTest {
     }
 
     @Test
-    fun clipExporterScheduleCapAndPresetMath() {
-        val capped = ClipExportMath.validateRange(5_000L, 95_000L, 120_000L)
-        assertTrue(capped.valid)
-        assertTrue(capped.capped)
-        assertEquals(5_000L, capped.startMs)
-        assertEquals(35_000L, capped.endMs)
-        assertEquals(30_000L, capped.durationMs)
+    fun clipExporterScheduleAndPresetMath() {
+        val fullRange = ClipExportMath.validateRange(5_000L, 95_000L, 120_000L)
+        assertTrue(fullRange.valid)
+        assertFalse(fullRange.capped)
+        assertEquals(5_000L, fullRange.startMs)
+        assertEquals(95_000L, fullRange.endMs)
+        assertEquals(90_000L, fullRange.durationMs)
 
         assertFalse(ClipExportMath.validateRange(1_000L, 1_200L).valid)
         assertFalse(ClipExportMath.validateRange(5_000L, 4_000L).valid)

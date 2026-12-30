@@ -30,7 +30,7 @@ This document gives AI coding agents everything needed to safely understand, mod
   ```bash
   ./gradlew :app:testDebugUnitTest --tests "com.example.FlowSyncCoreUnitTest"
   ```
-  > **Important**: Running unfiltered `./gradlew :app:testDebugUnitTest` executes `ExampleRobolectricTest`, which may fail in offline/sandboxed containers if the Robolectric SDK 36 android-all JAR is not cached locally. Always run `com.example.FlowSyncCoreUnitTest` for fast pure-JVM regression checks (or test Robolectric against a cached SDK level if needed).
+  > **Important**: Running unfiltered `./gradlew :app:testDebugUnitTest` executes `ExampleRobolectricTest` (`@Config(sdk = [36])`), which Robolectric requires **Java 21** to build the SDK 36 sandbox — on a Java 17 host it fails with `UnsupportedOperationException: Android SDK 36 requires Java 21` regardless of whether the android-all JAR is cached. This is an environment limitation, not a code defect. CI runs Java 21 so the suite is green there. For fast pure-JVM regression checks on a Java 17 host, run `com.example.FlowSyncCoreUnitTest` and `com.example.FlowSyncNeuralAndSkipUnitTest` (both are pure JVM, no Robolectric sandbox).
 
 ---
 
@@ -82,8 +82,11 @@ This document gives AI coding agents everything needed to safely understand, mod
 
 ## 5. Recommended Next Areas for Improvement
 
-When extending FlowSync, natural high-value additions include:
-1. **Background / PiP Playback**: Add `PictureInPictureParams` + `MediaSessionService` support when leaving `PlayerScreen` during active playback.
-2. **Per-Video Resume Position**: Persist `(url -> lastPositionMs)` in DataStore so reopened movies/videos resume where left off.
-3. **Shader Benchmarking Overlay**: Add an on-device GPU pyramid benchmark button in `EngineLabScreen` measuring live `ms/frame` across `FINE_8PX`, `BALANCED_12PX`, and `COARSE_16PX`.
-4. **Playlist / Queue Support**: Extend `FlowSyncViewModel` with `upNextQueue` to auto-advance across curated showcase streams or multi-part videos.
+Shipped since the last revision of this list (do not re-implement): PiP + `MediaSessionService` playback bridge, per-video resume position, on-device GPU benchmark/auto-tuner (`EngineLabScreen`), playlist/up-next queue, optical-flow static/high-FPS gate, smart anime cadence, HLS/DASH clip export, voice-clarity preset + Bluetooth audio delay.
+
+Current high-value additions:
+1. **ViewModel decomposition**: `FlowSyncViewModel` is a ~3,000-line god-object; extract focused controllers (skip hints already live in `SkipHintEngine`; candidates: player lifecycle, discovery, queue, export).
+2. **Neural backend models**: the TFLite contract is implemented (`engine/neural/`), but no models ship. Train/convert a small flow net (`assets/models/flow_net.tflite`, `[1,H,W,2] -> [1,gh,gw,2]` UV flow) and a 2x SR net (`assets/models/sr_x2.tflite`, `[1,H,W,3] -> [1,2H,2W,3]`); drop-in files activate both features automatically (see `NeuralBackendManager`).
+3. **System-wide frame generation**: architecture sketch in `docs/SystemWideFrameGen.md` (MediaProjection capture -> `SvpGlRenderer` flow pipeline -> protected overlay). Not implemented; requires a foreground `mediaProjection` service + user consent per session.
+4. **Golden-frame CI**: `FlowSyncNeuralAndSkipUnitTest` pins the estimator/encoder/cadence math; extend the golden set when tuning search radii or encoders.
+5. **Screenshot tests** for HUD overlays (vector grid, telemetry) once Robolectric SDK caching is reliable in CI.

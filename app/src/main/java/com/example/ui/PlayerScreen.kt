@@ -156,6 +156,7 @@ import com.example.data.SubtitleStyleConfig
 import com.example.data.SvpConfig
 import com.example.data.TargetFpsMode
 import com.example.data.VideoScaleMode
+import com.example.engine.ClipExportRangeMode
 import com.example.engine.SvpPlayerSurface
 import com.example.ui.theme.CarbonInk
 import com.example.ui.theme.CinemaOverlayGlass
@@ -310,7 +311,8 @@ fun PlayerScreen(
     onSkipFallbackIntro: () -> Unit = {},
     onMinimizeToMiniPlayer: () -> Unit = {},
     onExpandMiniPlayer: () -> Unit = {},
-    onExportAbClip: (Int) -> Unit = {},
+    onOpenClipExport: () -> Unit = {},
+    onExportClip: (ClipExportRangeMode, Int, Long, Long) -> Unit = { _, _, _, _ -> },
     onCancelClipExport: () -> Unit = {},
     onDismissExportState: () -> Unit = {},
     onDismissUpNext: () -> Unit = {},
@@ -1162,7 +1164,7 @@ fun PlayerScreen(
                         onMarkAbLoopStart = onMarkAbLoopStart,
                         onMarkAbLoopEnd = onMarkAbLoopEnd,
                         onClearAbLoop = onClearAbLoop,
-                        onExportAbClip = onExportAbClip
+                        onOpenClipExport = onOpenClipExport
                     )
                 }
                 }
@@ -1543,7 +1545,14 @@ fun PlayerScreen(
             ClipExportSheetContent(
                 state = exportState,
                 onCancel = onCancelClipExport,
-                onDismiss = onDismissExportState
+                onDismiss = onDismissExportState,
+                durationMs = uiState.durationMs,
+                positionMs = uiState.positionMs,
+                abStartMs = uiState.abLoopStartMs,
+                abEndMs = uiState.abLoopEndMs,
+                onConfirm = { choice ->
+                    onExportClip(choice.mode, choice.outputFps, choice.customStartMs, choice.customDurationMs)
+                }
             )
         }
     }

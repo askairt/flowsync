@@ -54,7 +54,11 @@ data class PresentShaderKey(
         fun forConfig(enhance: VideoEnhanceConfig, hdrSource: Boolean): PresentShaderKey {
             val clean = enhance.sanitized()
             return PresentShaderKey(
-                useCas = clean.upscalerMode == UpscalerMode.CAS_SHARP,
+                // NEURAL_SR replaces the source texture with the TFLite 2x frame when its model is
+                // installed; the CAS stage then adds the same light sharpening as the fallback path,
+                // so both variants share the compiled CAS defines.
+                useCas = clean.upscalerMode == UpscalerMode.CAS_SHARP ||
+                    clean.upscalerMode == UpscalerMode.NEURAL_SR,
                 useAnime4k = clean.upscalerMode == UpscalerMode.ANIME4K_LITE,
                 useDeband = clean.debandEnabled,
                 useHdrToneMap = hdrSource && clean.hdrToneMapEnabled,
