@@ -4,7 +4,7 @@ All notable changes to FlowSync are documented in this file.
 Starting after `v1.9.2`, releases follow the CineraTV timestamp versioning rule:
 `YYMMDD-HHMM` in UTC (`vYYMMDD-HHMM` tag), with `versionCode = (YY - 20) * 100000000 + MMDD * 10000 + HHMM`.
 
-## [Unreleased]
+## [261230-1512] - 2026-12-30
 
 ### Added
 
